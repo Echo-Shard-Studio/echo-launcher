@@ -1,0 +1,19 @@
+[package]
+name = "echo-launcher"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+echo-shared = { path = "../shared" }
+futures-util = "0.3"
+gpui-kit = "1.1"
+keyring = "4.2"
+lighty-launcher = { path = "../vendor/lighty", features = ["all-loaders", "events", "tracing"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "rt-multi-thread", "sync"] }
+tracing-subscriber = "0.3"
+
+[dev-dependencies]
+tempfile = "3"

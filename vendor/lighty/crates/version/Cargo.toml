@@ -1,0 +1,48 @@
+[package]
+name = "lighty-version"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+rust-version.workspace = true
+description = "Minecraft version management for Lighty Launcher"
+
+[lints]
+workspace = true
+
+[dependencies]
+# Workspace crates
+lighty-core = { workspace = true }
+lighty-loaders = { workspace = true }
+
+# Async Runtime
+tokio.workspace = true
+
+# HTTP Client
+reqwest.workspace = true
+
+# Serialization
+serde.workspace = true
+serde_json.workspace = true
+
+# Async Utilities
+async-trait.workspace = true
+
+# Error Handling
+thiserror.workspace = true
+
+# Logging — optional so the workspace-level `tracing` feature is the
+# only thing that pulls it in (and a build without `tracing` truly
+# excludes the dep).
+tracing = { workspace = true, optional = true }
+
+# Utilities
+once_cell.workspace = true
+version-compare.workspace = true
+
+[features]
+tracing    = ["dep:tracing"]
+default = []

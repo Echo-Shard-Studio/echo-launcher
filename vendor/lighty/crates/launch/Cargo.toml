@@ -1,0 +1,91 @@
+[package]
+name = "lighty-launch"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+rust-version.workspace = true
+description = "Minecraft launch logic for Lighty Launcher"
+
+[lints]
+workspace = true
+
+[dependencies]
+# Workspace crates
+lighty-core = { workspace = true }
+lighty-java = { workspace = true }
+lighty-version = { workspace = true }
+lighty-loaders = { workspace = true }
+lighty-auth = { workspace = true }
+lighty-event = { workspace = true, optional = true }
+
+# Async Runtime
+tokio.workspace = true
+
+# HTTP Client
+reqwest.workspace = true
+
+# Serialization
+serde.workspace = true
+serde_json.workspace = true
+
+# Async Utilities
+async-trait.workspace = true
+futures.workspace = true
+futures-util.workspace = true
+tokio-util.workspace = true
+
+# Error Handling
+thiserror.workspace = true
+
+# Logging
+tracing = { workspace = true, optional = true }
+
+# Filesystem & Compression
+async_zip.workspace = true
+# Sync ZIP reads for the install-processor pipeline (reading
+# install_profile.json/version.json out of the installer JAR, extracting
+# /maven/... bundled artifacts).
+zip.workspace = true
+
+# Cryptography
+sha1.workspace = true
+hex.workspace = true
+
+# Paths & Filenames
+sanitize-filename.workspace = true
+
+# Utilities
+once_cell.workspace = true
+fastrand.workspace = true
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+# Windows API (conditional)
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+# Unix API (conditional)
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31.3", features = ["signal", "process"] }
+
+# X11 API (conditional)
+# `res` is required because `_NET_WM_PID` is optional and LWJGL 2 never
+# sets it, leaving the X server as the only one able to name the owner.
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.14", features = ["res"], optional = true }
+
+[features]
+default = []
+events = ["lighty-event", "lighty-java/events", "lighty-core/events", "dep:x11rb"]
+# Required so the installer can run NeoForge post-install processors
+neoforge = ["lighty-loaders/neoforge"]
+# Required so the installer can run Forge post-install processors
+forge = ["lighty-loaders/forge"]
+# Forwarded from the root so the launch site can read tokens from the
+# OS keychain when the caller opted-in via `MicrosoftAuth::with_keyring`.
+keyring = ["lighty-auth/keyring"]
