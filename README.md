@@ -9,7 +9,7 @@ A Minecraft: Java Edition launcher for events: sign in, enter a code, play. In d
 
 ## Build
 
-On Debian: `sudo apt install libxkbcommon-x11-dev`, then `cargo run -p echo-launcher`.
+On Debian: `sudo apt install libfontconfig-dev libxkbcommon-x11-dev`, then `cargo run -p echo-launcher`.
 To check the Windows code from Linux: `cargo xwin test --no-run --target x86_64-pc-windows-msvc -p echo-launcher`. That build draws nothing: only Windows compiles the shaders.
 
 To release for Windows, raise the version in `launcher/Cargo.toml` and push the tag, such as `v0.2.0`. GitHub builds the installer into a draft release. Installed launchers update once you publish it.
