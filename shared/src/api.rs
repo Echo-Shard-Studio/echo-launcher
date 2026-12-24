@@ -154,13 +154,12 @@ fn curseforge_fingerprint(content: &[u8]) -> u32 {
     const M: u32 = 0x5bd1_e995;
     let content: Vec<u8> = content.iter().copied().filter(|byte| !matches!(byte, 9 | 10 | 13 | 32)).collect();
     let mut hash = 1 ^ content.len() as u32;
-    let mut chunks = content.chunks_exact(4);
-    for chunk in &mut chunks {
-        let mut k = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]).wrapping_mul(M);
+    let (chunks, rest) = content.as_chunks();
+    for chunk in chunks {
+        let mut k = u32::from_le_bytes(*chunk).wrapping_mul(M);
         k ^= k >> 24;
         hash = hash.wrapping_mul(M) ^ k.wrapping_mul(M);
     }
-    let rest = chunks.remainder();
     if !rest.is_empty() {
         for (index, byte) in rest.iter().enumerate() {
             hash ^= u32::from(*byte) << (8 * index);

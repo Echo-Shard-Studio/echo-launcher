@@ -14,6 +14,8 @@ To check the Windows code from Linux: `cargo xwin test --no-run --target x86_64-
 
 To release for Windows, raise the version in `launcher/Cargo.toml` and push the tag, such as `v0.2.0`. GitHub builds the installer into a draft release. Installed launchers update once you publish it.
 
+Every push is tested on Linux and Windows. Dokploy deploys the server from `main`.
+
 In release builds, `launcher.log` in the data folder says what went wrong.
 Tests: `cargo test`.
 
