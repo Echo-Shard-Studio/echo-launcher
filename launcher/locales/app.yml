@@ -1,0 +1,132 @@
+_version: 2
+event_code: { en: "Event code", fr: "Code de l’événement" }
+join: { en: "Join", fr: "Rejoindre" }
+your_events: { en: "Your events", fr: "Vos événements" }
+sign_in: { en: "Sign in", fr: "Se connecter" }
+sign_out: { en: "Sign out", fr: "Se déconnecter" }
+signing_in: { en: "Signing in…", fr: "Connexion…" }
+microsoft_code: { en: "Microsoft code", fr: "Code Microsoft" }
+copy_and_open: { en: "Copy and open", fr: "Copier et ouvrir" }
+install: { en: "Install", fr: "Installer" }
+update: { en: "Update", fr: "Mettre à jour" }
+not_ready: { en: "Not ready yet", fr: "Pas encore prêt" }
+closed: { en: "Closed", fr: "Terminé" }
+megabytes: { en: "%{size} MB", fr: "%{size} Mo" }
+days:
+  en: "Monday Tuesday Wednesday Thursday Friday Saturday Sunday"
+  fr: "Lundi Mardi Mercredi Jeudi Vendredi Samedi Dimanche"
+months:
+  en: "January February March April May June July August September October November December"
+  fr: "janvier février mars avril mai juin juillet août septembre octobre novembre décembre"
+organise: { en: "Organise", fr: "Organiser" }
+organised_events: { en: "Events you organise", fr: "Événements organisés" }
+new_event: { en: "New event", fr: "Nouvel événement" }
+edit: { en: "Edit", fr: "Modifier" }
+create: { en: "Create", fr: "Créer" }
+save: { en: "Save", fr: "Enregistrer" }
+add: { en: "Add", fr: "Ajouter" }
+choose: { en: "Choose", fr: "Choisir" }
+chosen: { en: "Chosen", fr: "Choisie" }
+publish: { en: "Publish", fr: "Publier" }
+publishing: { en: "Publishing", fr: "Publication" }
+checking_files: { en: "Checking the files…", fr: "Vérification des fichiers…" }
+copy_code: { en: "Copy code", fr: "Copier le code" }
+close_event: { en: "Close event", fr: "Fermer l’événement" }
+reopen_event: { en: "Reopen event", fr: "Rouvrir l’événement" }
+reopen_first: { en: "Reopen the event to change its files.", fr: "Rouvrez l’événement pour changer ses fichiers." }
+details: { en: "Details", fr: "Détails" }
+files: { en: "Files", fr: "Fichiers" }
+team: { en: "Team", fr: "Équipe" }
+name: { en: "Name", fr: "Nom" }
+description: { en: "Description", fr: "Description" }
+start: { en: "Start", fr: "Début" }
+memory: { en: "Memory (GB)", fr: "Mémoire (Go)" }
+banner: { en: "Banner", fr: "Bannière" }
+game_folder: { en: "Game folder", fr: "Dossier du jeu" }
+minecraft_version: { en: "Minecraft version", fr: "Version de Minecraft" }
+loader_version: { en: "%{loader} version", fr: "Version de %{loader}" }
+minecraft_name: { en: "Minecraft name", fr: "Pseudo Minecraft" }
+nobody_else: { en: "Nobody else", fr: "Personne d’autre" }
+leave_out: { en: "Leave out", fr: "Exclure" }
+free: { en: "Editable", fr: "Modifiable" }
+repair: { en: "Restored", fr: "Restauré" }
+refuse: { en: "Locked", fr: "Verrouillé" }
+add_extras: { en: "Add extras", fr: "Ajouter des extras" }
+on_by_default: { en: "On by default", fr: "Activé par défaut" }
+versions: { en: "Versions", fr: "Versions" }
+version: { en: "Version %{number}", fr: "Version %{number}" }
+current: { en: "Current", fr: "Actuelle" }
+not_published: { en: "Not published", fr: "Non publié" }
+installs: { en: "%{count} installs", fr: "%{count} installations" }
+one_install: { en: "1 install", fr: "1 installation" }
+blocked_title: { en: "Do you have permission to share these files?", fr: "Avez-vous le droit de partager ces fichiers ?" }
+blocked_reason: { en: "Their authors only allow downloads from CurseForge.", fr: "Leurs auteurs n’autorisent le téléchargement que depuis CurseForge." }
+name_too_long: { en: "The name is too long. Keep it under 80 characters.", fr: "Le nom est trop long. Restez sous 80 caractères." }
+description_too_long: { en: "The description is too long. Keep it under 4,000 characters.", fr: "La description est trop longue. Restez sous 4 000 caractères." }
+bad_address: { en: "The server address is not valid. Remove the spaces.", fr: "L’adresse du serveur n’est pas valide. Retirez les espaces." }
+bad_start: { en: "Write the start like 2026-12-31 20:00.", fr: "Écrivez le début comme 2026-12-31 20:00." }
+bad_memory: { en: "Choose between 1 and 64 GB of memory.", fr: "Choisissez entre 1 et 64 Go de mémoire." }
+bad_banner: { en: "The banner must be a PNG, JPEG or WebP picture under %{size} MB.", fr: "La bannière doit être une image PNG, JPEG ou WebP de moins de %{size} Mo." }
+bad_version: { en: "Check the Minecraft and loader versions.", fr: "Vérifiez les versions de Minecraft et du loader." }
+bad_file_name: { en: "Rename %{path}. Its name does not work on every computer.", fr: "Renommez %{path}. Ce nom ne marche pas sur tous les ordinateurs." }
+is_link: { en: "%{path} is a link. Replace it with the real file.", fr: "%{path} est un lien. Remplacez-le par le vrai fichier." }
+unreadable: { en: "%{path} cannot be read. Check that it still exists.", fr: "%{path} est illisible. Vérifiez qu’il existe encore." }
+not_in_folder: { en: "%{path} is not in the game folder. Move it there first.", fr: "%{path} n’est pas dans le dossier du jeu. Déplacez-le d’abord." }
+extra_missing: { en: "The file of the extra %{name} is not in the pack. Remove the extra or add its file.", fr: "Le fichier de l’extra %{name} n’est pas dans le pack. Retirez l’extra ou ajoutez son fichier." }
+not_sent: { en: "%{path} could not be sent. Publish again.", fr: "%{path} n’a pas pu être envoyé. Publiez à nouveau." }
+publish_failed: { en: "The pack could not be published. Try again.", fr: "Le pack n’a pas pu être publié. Réessayez." }
+no_file_window: { en: "The file window could not open: %{error}", fr: "La fenêtre de fichiers n’a pas pu s’ouvrir : %{error}" }
+unknown_organiser: { en: "No organiser has this name. Echo Shard must allow them first.", fr: "Aucun organisateur n’a ce nom. Echo Shard doit d’abord l’autoriser." }
+not_confirmed: { en: "Minecraft did not confirm this account. Sign out, then sign in again.", fr: "Minecraft n’a pas confirmé ce compte. Déconnectez-vous, puis reconnectez-vous." }
+not_organiser: { en: "This account cannot organise events. Ask Echo Shard for access.", fr: "Ce compte ne peut pas organiser d’événements. Demandez l’accès à Echo Shard." }
+not_found: { en: "The server no longer has this. Go back, then try again.", fr: "Le serveur ne l’a plus. Revenez en arrière, puis réessayez." }
+event_full: { en: "This event has no space left. Remove some files.", fr: "Cet événement n’a plus de place. Retirez des fichiers." }
+service_down: { en: "Modrinth, CurseForge or the storage is not answering. Try again later.", fr: "Modrinth, CurseForge ou le stockage ne répond pas. Réessayez plus tard." }
+discard: { en: "Discard", fr: "Abandonner" }
+discard_title: { en: "Discard your changes?", fr: "Abandonner vos changements ?" }
+discard_loss: { en: "What you changed here is not saved.", fr: "Ce que vous avez changé ici n’est pas enregistré." }
+no_such_version: { en: "Minecraft %{minecraft} with %{loader} %{version} was not found. Check the versions and your connection.", fr: "Minecraft %{minecraft} avec %{loader} %{version} est introuvable. Vérifiez les versions et votre connexion." }
+game_memory: { en: "Memory", fr: "Mémoire" }
+recommended: { en: "%{size} GB recommended", fr: "%{size} Go recommandés" }
+automatic: { en: "Automatic", fr: "Automatique" }
+gigabytes: { en: "%{size} GB", fr: "%{size} Go" }
+back: { en: "Back", fr: "Retour" }
+copy: { en: "Copy", fr: "Copier" }
+server_address: { en: "Server address", fr: "Adresse du serveur" }
+organised_by: { en: "Organised by %{name}", fr: "Organisé par %{name}" }
+extras: { en: "Extras", fr: "Extras" }
+remove: { en: "Remove", fr: "Retirer" }
+remove_title: { en: "Remove %{name}?", fr: "Retirer %{name} ?" }
+remove_loss: { en: "Its worlds, screenshots and settings on this computer are deleted.", fr: "Ses mondes, captures d’écran et réglages sur cet ordinateur seront supprimés." }
+remove_code: { en: "To join again, enter %{code}.", fr: "Pour revenir, entrez %{code}." }
+not_removed: { en: "Some files could not be deleted. Close what uses them, then try again.", fr: "Des fichiers n’ont pas pu être supprimés. Fermez ce qui les utilise, puis réessayez." }
+restore: { en: "Restore", fr: "Restaurer" }
+cancel: { en: "Cancel", fr: "Annuler" }
+restore_title: { en: "Restore the files of %{name}?", fr: "Restaurer les fichiers de %{name} ?" }
+restore_loss: { en: "This event does not allow these changes. Edits are lost. Files you added move to the “backup” folder.", fr: "Cet événement interdit ces changements. Vos modifications seront perdues. Les fichiers ajoutés iront dans le dossier « backup »." }
+more_files: { en: "and %{count} more", fr: "et %{count} de plus" }
+unknown_code: { en: "No event has this code. Check it with the organiser.", fr: "Aucun événement n’a ce code. Vérifiez-le auprès de l’organisateur." }
+event_closed: { en: "This event is closed.", fr: "Cet événement est terminé." }
+too_many_attempts: { en: "Too many attempts. Wait a minute.", fr: "Trop d’essais. Attendez une minute." }
+server_down: { en: "The server is not answering. Try again later.", fr: "Le serveur ne répond pas. Réessayez plus tard." }
+disk_full: { en: "The disk is full. Free some space, then try again.", fr: "Le disque est plein. Libérez de l’espace, puis réessayez." }
+old_launcher: { en: "This event needs a newer launcher. Update it.", fr: "Cet événement demande un launcher plus récent. Mettez-le à jour." }
+play: { en: "Play", fr: "Jouer" }
+preparing: { en: "Preparing…", fr: "Préparation…" }
+installing: { en: "Installing", fr: "Installation" }
+progress: { en: "%{done} / %{total} MB", fr: "%{done} / %{total} Mo" }
+running: { en: "Minecraft is running", fr: "Minecraft est lancé" }
+no_connection: { en: "No connection. Try again.", fr: "Pas de connexion. Réessayez." }
+not_owned: { en: "This account does not own Minecraft. Use another one.", fr: "Ce compte ne possède pas Minecraft. Utilisez-en un autre." }
+no_xbox_profile: { en: "This account has no Xbox profile. Create one at xbox.com.", fr: "Ce compte n’a pas de profil Xbox. Créez-en un sur xbox.com." }
+child_account: { en: "An adult must add this account to a Microsoft family.", fr: "Un adulte doit ajouter ce compte à une famille Microsoft." }
+xbox_unavailable: { en: "Xbox Live is not available in this account’s country. Use another account.", fr: "Xbox Live n’est pas disponible dans le pays de ce compte. Utilisez-en un autre." }
+code_expired: { en: "The code expired. Sign in again.", fr: "Le code a expiré. Reconnectez-vous." }
+sign_in_failed: { en: "Sign-in failed. Try again.", fr: "La connexion a échoué. Réessayez." }
+login_not_removed: { en: "The saved login is still on this computer. Sign in, then sign out again.", fr: "La connexion est encore enregistrée sur cet ordinateur. Connectez-vous, puis déconnectez-vous à nouveau." }
+login_not_saved: { en: "The login could not be saved. You will sign in again next time.", fr: "La connexion n’a pas pu être enregistrée. Il faudra vous reconnecter la prochaine fois." }
+launch_failed: { en: "Minecraft could not start. Try again.", fr: "Minecraft n’a pas pu démarrer. Réessayez." }
+crashed: { en: "Minecraft stopped unexpectedly. Try again.", fr: "Minecraft s’est arrêté de façon inattendue. Réessayez." }
+notice:
+  en: "NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT."
+  fr: "NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT."

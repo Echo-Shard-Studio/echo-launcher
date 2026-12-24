@@ -9,8 +9,14 @@ A Minecraft: Java Edition launcher for events: sign in, enter a code, play. In d
 
 ## Build
 
-On Debian: `sudo apt install libxkbcommon-x11-dev`, then `cargo run -p echo-launcher`.
-For Windows, from Linux: `cargo xwin build --target x86_64-pc-windows-msvc -p echo-launcher`.
+On Debian: `sudo apt install libfontconfig-dev libxkbcommon-x11-dev`, then `cargo run -p echo-launcher`.
+To check the Windows code from Linux: `cargo xwin test --no-run --target x86_64-pc-windows-msvc -p echo-launcher`. That build draws nothing: only Windows compiles the shaders.
+
+To release for Windows, raise the version in `launcher/Cargo.toml` and push the tag, such as `v0.2.0`. GitHub builds the installer into a draft release. Installed launchers update once you publish it.
+
+Every push is tested on Linux and Windows. Dokploy deploys the server from `main`.
+
+In release builds, `launcher.log` in the data folder says what went wrong.
 Tests: `cargo test`.
 
 ## Run the server
@@ -30,3 +36,5 @@ Choose who may create events with `echo-server allow <Minecraft name>`, `disallo
 ## License
 
 All Rights Reserved, see [LICENSE](LICENSE). `vendor/lighty` keeps its MIT license.
+
+NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
