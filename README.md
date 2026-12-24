@@ -1,0 +1,25 @@
+# Echo Launcher
+
+A Minecraft: Java Edition launcher for events: sign in, enter a code, play. In development.
+
+- `launcher`: the desktop app (Rust, GPUI) for Windows and Linux
+- `server`: events, codes, and the files Modrinth and CurseForge do not host
+- `shared`: the pack format and the messages between the two
+- `vendor/lighty`: our fork of LightyLauncherLib (MIT), which installs and starts Minecraft
+
+## Build
+
+On Debian: `sudo apt install libxkbcommon-x11-dev`, then `cargo run -p echo-launcher`.
+For Windows, from Linux: `cargo xwin build --target x86_64-pc-windows-msvc -p echo-launcher`.
+Tests: `cargo test`.
+
+## Run the server
+
+`docker build -f server/Dockerfile -t echo-server .`, with `/data` on a persistent volume, port 8080 behind an HTTPS proxy.
+
+- `ECHO_PUBLIC_URL` (required): the public address, such as `https://echolauncher.fluff.games`
+- `CURSEFORGE_API_KEY`: without it, CurseForge mods are uploaded like personal files
+- `ECHO_TRUST_PROXY=true`: only behind a proxy that sets `X-Forwarded-For`; needed there for the rate limits
+- `ECHO_EVENT_QUOTA_MB`: personal files per event, 2048 by default
+
+Choose who may create events with `echo-server allow <Minecraft name>`, `disallow` and `allowed`, inside the container.

@@ -1,5 +1,7 @@
 //! The Echo pack format, shared by the launcher and the server.
 
+pub mod api;
+
 use std::collections::BTreeSet;
 use std::io::{self, Read};
 use std::path::Path;
@@ -79,6 +81,8 @@ pub struct PackOption {
 pub enum PackError {
     #[error("this event needs a newer launcher (pack format {0})")]
     Format(u32),
+    #[error("the pack gives an invalid game or loader version")]
+    Version,
     #[error("the pack contains a forbidden path: {0:?}")]
     Path(String),
     #[error("the pack lists {0:?} twice")]
@@ -95,6 +99,11 @@ impl Pack {
         if self.format != FORMAT {
             return Err(PackError::Format(self.format));
         }
+        // These end up in folder names and addresses.
+        let modded = self.loader != Loader::Vanilla;
+        if !is_version(&self.minecraft) || (modded && !is_version(&self.loader_version)) {
+            return Err(PackError::Version);
+        }
         let folders = self.locks.iter().map(|lock| &lock.folder);
         for path in self.files.iter().map(|file| &file.path).chain(folders).chain(&self.player_owned) {
             if !is_safe_path(path) {
@@ -107,7 +116,7 @@ impl Pack {
             if !seen.insert(file.path.to_lowercase()) {
                 return Err(PackError::Duplicate(file.path.clone()));
             }
-            if file.sha256.len() != 64 || !file.sha256.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            if !is_hash(&file.sha256, 64) {
                 return Err(PackError::Checksum(file.path.clone()));
             }
             if let Some(option) = &file.option
@@ -129,6 +138,17 @@ impl Pack {
         let free = self.belongs_to_player(path);
         self.locks.iter().filter(move |lock| !free && is_under(path, &lock.folder))
     }
+}
+
+fn is_version(version: &str) -> bool {
+    (1..=64).contains(&version.len())
+        && version.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && version.bytes().all(|byte| byte.is_ascii_alphanumeric() || b".+-_".contains(&byte))
+}
+
+/// Whether `text` is a lowercase hexadecimal hash of `length` characters.
+pub fn is_hash(text: &str, length: usize) -> bool {
+    text.len() == length && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Whether `path` is `folder` or inside it, ignoring case like Windows does.
