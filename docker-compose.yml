@@ -1,0 +1,19 @@
+# Used by Dokploy; the variables come from its Environment tab.
+services:
+  server:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    expose:
+      - "8080"
+    environment:
+      ECHO_PUBLIC_URL: ${ECHO_PUBLIC_URL:?set it in the Environment tab}
+      CURSEFORGE_API_KEY: ${CURSEFORGE_API_KEY:-}
+      ECHO_TRUST_PROXY: ${ECHO_TRUST_PROXY:-true}
+      ECHO_EVENT_QUOTA_MB: ${ECHO_EVENT_QUOTA_MB:-2048}
+    volumes:
+      - data:/data
+
+volumes:
+  data:

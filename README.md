@@ -23,3 +23,7 @@ Tests: `cargo test`.
 - `ECHO_EVENT_QUOTA_MB`: personal files per event, 2048 by default
 
 Choose who may create events with `echo-server allow <Minecraft name>`, `disallow` and `allowed`, inside the container.
+
+## License
+
+All Rights Reserved, see [LICENSE](LICENSE). `vendor/lighty` keeps its MIT license.
