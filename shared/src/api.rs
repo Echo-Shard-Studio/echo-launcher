@@ -10,8 +10,8 @@ use sha1::{Digest, Sha1};
 use crate::Pack;
 
 /// No 0/O or 1/I, so codes survive being read aloud.
-const CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-const CODE_LENGTH: usize = 8;
+pub const CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+pub const CODE_LENGTH: usize = 8;
 
 /// Turns random bytes into an event code such as `K7QF-M2XR`.
 pub fn code_from(random: [u8; CODE_LENGTH]) -> String {

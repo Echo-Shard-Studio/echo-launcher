@@ -30,3 +30,5 @@ Choose who may create events with `echo-server allow <Minecraft name>`, `disallo
 ## License
 
 All Rights Reserved, see [LICENSE](LICENSE). `vendor/lighty` keeps its MIT license.
+
+NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.

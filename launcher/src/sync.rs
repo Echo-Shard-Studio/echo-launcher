@@ -56,9 +56,13 @@ impl Instance {
         self.dir.join("game")
     }
 
-    /// The pack last synced, to keep playing when the server cannot be reached.
+    /// The pack last synced, without the extras the player left out.
     pub fn installed_pack(&self) -> anyhow::Result<Option<Pack>> {
-        Ok(self.read_state()?.pack)
+        let State { pack, files } = self.read_state()?;
+        Ok(pack.map(|mut pack| {
+            pack.files.retain(|file| file.option.is_none() || files.contains_key(&file.path.to_lowercase()));
+            pack
+        }))
     }
 
     /// Makes the instance match `pack`, keeping what belongs to the player.
