@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use axum::body::Body;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, State};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
@@ -29,8 +29,8 @@ const PLATFORM_FOLDERS: [&str; 3] = ["mods", "resourcepacks", "shaderpacks"];
 
 pub struct Config {
     pub public_url: String,
-    /// Take the visitor's address from the reverse proxy. Only safe behind one.
-    pub trust_proxy: bool,
+    /// The header in which our proxy gives the visitor's address. Only safe behind that proxy.
+    pub address_header: Option<HeaderName>,
     pub event_quota: u64,
 }
 
@@ -398,14 +398,15 @@ impl FromRequestParts<Arc<App>> for Visitor {
 
     async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Reply<Self> {
         let direct = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|info| info.0.ip());
-        let visitor = if app.config.trust_proxy { forwarded_for(&parts.headers).or(direct) } else { direct };
+        let forwarded = app.config.address_header.as_ref().and_then(|name| forwarded_for(&parts.headers, name));
+        let visitor = forwarded.or(direct);
         visitor.map(Self).ok_or_else(|| refuse(StatusCode::BAD_REQUEST, "unknown address"))
     }
 }
 
 /// The last address is the one our own proxy added; visitors can forge the others.
-fn forwarded_for(headers: &HeaderMap) -> Option<IpAddr> {
-    let last = headers.get_all("x-forwarded-for").iter().next_back()?;
+fn forwarded_for(headers: &HeaderMap, name: &HeaderName) -> Option<IpAddr> {
+    let last = headers.get_all(name).iter().next_back()?;
     last.to_str().ok()?.rsplit(',').next()?.trim().parse().ok()
 }
 
@@ -559,7 +560,7 @@ mod tests {
             upstream.mojang_sessions = others.clone();
             upstream.modrinth = others.clone();
             upstream.curseforge = others;
-            let config = Config { public_url: "https://echo.test/".into(), trust_proxy: true, event_quota: 100 };
+            let config = Config { public_url: "https://echo.test/".into(), address_header: Some(HeaderName::from_static("x-forwarded-for")), event_quota: 100 };
             let url = serve(router(store, upstream, config)).await;
             Self { url, http: Client::new(), _data: data }
         }

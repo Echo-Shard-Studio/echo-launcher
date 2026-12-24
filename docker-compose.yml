@@ -10,7 +10,7 @@ services:
     environment:
       ECHO_PUBLIC_URL: ${ECHO_PUBLIC_URL:?set it in the Environment tab}
       CURSEFORGE_API_KEY: ${CURSEFORGE_API_KEY:-}
-      ECHO_TRUST_PROXY: ${ECHO_TRUST_PROXY:-true}
+      ECHO_ADDRESS_HEADER: ${ECHO_ADDRESS_HEADER:-CF-Connecting-IP}
       ECHO_EVENT_QUOTA_MB: ${ECHO_EVENT_QUOTA_MB:-2048}
     volumes:
       - data:/data

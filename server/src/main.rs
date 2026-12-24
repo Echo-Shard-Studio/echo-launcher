@@ -26,7 +26,10 @@ async fn main() -> anyhow::Result<()> {
             }
             let config = api::Config {
                 public_url: var("ECHO_PUBLIC_URL").context("set ECHO_PUBLIC_URL, such as https://echolauncher.fluff.games")?,
-                trust_proxy: var("ECHO_TRUST_PROXY").is_some_and(|value| value == "true"),
+                address_header: match var("ECHO_ADDRESS_HEADER") {
+                    Some(name) => Some(name.parse().context("ECHO_ADDRESS_HEADER must be a header name")?),
+                    None => None,
+                },
                 event_quota: match var("ECHO_EVENT_QUOTA_MB") {
                     Some(megabytes) => megabytes.parse::<u64>().context("ECHO_EVENT_QUOTA_MB must be a number")? << 20,
                     None => 2 << 30,

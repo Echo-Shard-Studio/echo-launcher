@@ -19,7 +19,8 @@ Tests: `cargo test`.
 
 - `ECHO_PUBLIC_URL` (required): the public address, such as `https://echolauncher.fluff.games`
 - `CURSEFORGE_API_KEY`: without it, CurseForge mods are uploaded like personal files
-- `ECHO_TRUST_PROXY=true`: only behind a proxy that sets `X-Forwarded-For`; needed there for the rate limits
+- `ECHO_ADDRESS_HEADER`: the header giving the visitor's address, for the rate limits: `CF-Connecting-IP` behind Cloudflare
+  (the default in `docker-compose.yml`), `X-Forwarded-For` behind another proxy
 - `ECHO_EVENT_QUOTA_MB`: personal files per event, 2048 by default
 
 Choose who may create events with `echo-server allow <Minecraft name>`, `disallow` and `allowed`, inside the container.
