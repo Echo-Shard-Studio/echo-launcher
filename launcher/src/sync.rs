@@ -174,7 +174,7 @@ impl Instance {
         }
 
         let mut present = BTreeSet::new();
-        for lock in pack.locks.iter().filter(|lock| !lock.allow_extra) {
+        for lock in &pack.locks {
             list_files(&game, &lock.folder, &mut present)?;
         }
         for path in present {
@@ -346,7 +346,7 @@ mod tests {
     }
 
     fn lock(folder: &str, mode: LockMode) -> Lock {
-        Lock { folder: folder.into(), mode, allow_extra: false }
+        Lock { folder: folder.into(), mode }
     }
 
     impl Fixture {
@@ -513,7 +513,7 @@ mod tests {
     }
 
     #[test]
-    fn a_locked_folder_spares_player_files_and_tolerated_extras() {
+    fn a_locked_folder_spares_only_player_files() {
         let mut f = Fixture::new(&[("config/voice.toml", "mic=default"), ("config/rules.toml", "r1")], vec![lock("config", LockMode::Refuse)]);
         f.pack.player_owned = vec!["config/voice.toml".into(), "config/minimap".into()];
         f.sync();
@@ -525,8 +525,7 @@ mod tests {
 
         f.write("config/generated.toml", "by a mod");
         assert_eq!(f.sync(), Outcome::Refused(vec!["config/generated.toml".into()]));
-        f.pack.locks[0].allow_extra = true;
-        assert_eq!(f.sync(), Outcome::Ready);
+        f.delete("config/generated.toml");
         f.write("config/rules.toml", "edited");
         assert_eq!(f.sync(), Outcome::Refused(vec!["config/rules.toml".into()]));
     }

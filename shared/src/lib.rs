@@ -59,9 +59,6 @@ pub struct PackFile {
 pub struct Lock {
     pub folder: String,
     pub mode: LockMode,
-    /// Tolerate files the pack does not know, such as configs that mods create themselves.
-    #[serde(default)]
-    pub allow_extra: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
