@@ -18,6 +18,8 @@ Tests: `cargo test`.
 `docker build -f server/Dockerfile -t echo-server .`, with `/data` on a persistent volume, port 8080 behind an HTTPS proxy.
 
 - `ECHO_PUBLIC_URL` (required): the public address, such as `https://echolauncher.fluff.games`
+- `R2_ENDPOINT`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` (required): the private Cloudflare R2 bucket for
+  personal files. Launchers use it directly, through links the server signs. `echo-server check-storage` tests it
 - `CURSEFORGE_API_KEY`: without it, CurseForge mods are uploaded like personal files
 - `ECHO_ADDRESS_HEADER`: the header giving the visitor's address, for the rate limits: `CF-Connecting-IP` behind Cloudflare
   (the default in `docker-compose.yml`), `X-Forwarded-For` behind another proxy

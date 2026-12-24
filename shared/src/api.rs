@@ -98,6 +98,21 @@ pub enum Published {
     },
 }
 
+/// Asks where to send a file that `Published::Incomplete` listed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UploadRequest {
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "lowercase")]
+pub enum Upload {
+    /// The event has the file.
+    Ready,
+    /// `PUT` the file to `url` with exactly these headers, then ask again.
+    Send { url: String, headers: BTreeMap<String, String> },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Fingerprint {
     pub sha1: String,

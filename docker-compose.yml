@@ -9,6 +9,10 @@ services:
       - "8080"
     environment:
       ECHO_PUBLIC_URL: ${ECHO_PUBLIC_URL:?set it in the Environment tab}
+      R2_ENDPOINT: ${R2_ENDPOINT:?set it in the Environment tab}
+      R2_BUCKET: ${R2_BUCKET:?set it in the Environment tab}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:?set it in the Environment tab}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:?set it in the Environment tab}
       CURSEFORGE_API_KEY: ${CURSEFORGE_API_KEY:-}
       ECHO_ADDRESS_HEADER: ${ECHO_ADDRESS_HEADER:-CF-Connecting-IP}
       ECHO_EVENT_QUOTA_MB: ${ECHO_EVENT_QUOTA_MB:-2048}

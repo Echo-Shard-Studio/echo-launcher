@@ -1,9 +1,9 @@
-//! Everything the server keeps: a SQLite database and a folder of files named by SHA-256.
+//! Everything the server keeps: one SQLite database. Files are in `storage`.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -20,7 +20,6 @@ const SESSION_SECONDS: i64 = 12 * 3600;
 pub struct Store {
     // ponytail: one connection behind a lock; every query is short. Add a pool if it ever queues.
     db: Mutex<Connection>,
-    files: PathBuf,
 }
 
 pub struct StoredEvent {
@@ -69,8 +68,7 @@ impl From<serde_json::Error> for StoreError {
 
 impl Store {
     pub fn open(folder: &Path) -> Result<Self> {
-        let files = folder.join("files");
-        fs::create_dir_all(&files)?;
+        fs::create_dir_all(folder)?;
         let db = Connection::open(folder.join("echo.db"))?;
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.execute_batch(
@@ -89,7 +87,7 @@ impl Store {
                  code TEXT NOT NULL REFERENCES events, sha256 TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (code, sha256)) STRICT;
              CREATE TABLE IF NOT EXISTS curseforge (sha1 TEXT PRIMARY KEY, url TEXT NOT NULL) STRICT;",
         )?;
-        Ok(Self { db: Mutex::new(db), files })
+        Ok(Self { db: Mutex::new(db) })
     }
 
     fn db(&self) -> MutexGuard<'_, Connection> {
@@ -259,8 +257,9 @@ impl Store {
         Ok(pack.map(|pack| serde_json::from_str(&pack)).transpose()?)
     }
 
-    /// Saves `pack` as the newest version, then drops old versions and the files only they used.
-    pub fn publish(&self, code: &str, mut pack: Pack) -> Result<u64> {
+    /// Saves `pack` as the newest version, then drops old versions.
+    /// Also returns the files that nothing uses any more, for the caller to delete.
+    pub fn publish(&self, code: &str, mut pack: Pack) -> Result<(u64, Vec<String>)> {
         let mut db = self.db();
         let transaction = db.transaction()?;
         let version: u64 =
@@ -298,13 +297,7 @@ impl Store {
             }
         }
         transaction.commit()?;
-        // Still holding the lock, so no upload can claim one of these files meanwhile.
-        for sha256 in orphans {
-            if let Err(error) = fs::remove_file(self.file(&sha256)) {
-                tracing::warn!("could not delete the unused file {sha256}: {error}");
-            }
-        }
-        Ok(version)
+        Ok((version, orphans))
     }
 
     pub fn has_upload(&self, code: &str, sha256: &str) -> Result<bool> {
@@ -319,8 +312,7 @@ impl Store {
         Ok(self.db().query_row("SELECT COALESCE(SUM(size), 0) FROM uploads WHERE code = ?1", [code], |row| row.get(0))?)
     }
 
-    /// Takes ownership of a checked file sitting in the same folder tree.
-    pub fn add_upload(&self, code: &str, sha256: &str, size: u64, received: &Path, quota: u64) -> Result<()> {
+    pub fn add_upload(&self, code: &str, sha256: &str, size: u64, quota: u64) -> Result<()> {
         let db = self.db();
         let used: u64 = db.query_row(
             "SELECT COALESCE(SUM(size), 0) FROM uploads WHERE code = ?1 AND sha256 <> ?2",
@@ -330,29 +322,13 @@ impl Store {
         if used + size > quota {
             return Err(StoreError::QuotaExceeded);
         }
-        fs::rename(received, self.file(sha256))?;
         db.execute("INSERT OR REPLACE INTO uploads (code, sha256, size) VALUES (?1, ?2, ?3)", params![code, sha256, size])?;
         Ok(())
     }
 
-    pub fn file(&self, sha256: &str) -> PathBuf {
-        self.files.join(sha256)
-    }
-
-    /// A name for a file being received; leftovers never look like a finished file.
-    pub fn incoming_file(&self) -> PathBuf {
-        self.files.join(format!("{}.part", random_token()))
-    }
-
-    /// Drops uploads cut short by a restart. Call before accepting new ones.
-    pub fn clear_incoming(&self) -> Result<()> {
-        for entry in fs::read_dir(&self.files)? {
-            let path = entry?.path();
-            if path.extension().is_some_and(|extension| extension == "part") {
-                fs::remove_file(path)?;
-            }
-        }
-        Ok(())
+    /// Whether any event uses this file.
+    pub fn is_hosted(&self, sha256: &str) -> Result<bool> {
+        Ok(self.db().query_row("SELECT EXISTS (SELECT 1 FROM uploads WHERE sha256 = ?1)", [sha256], |row| row.get(0))?)
     }
 
     pub fn remember_curseforge(&self, sha1: &str, url: &str) -> Result<()> {

@@ -14,12 +14,10 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use echo_shared::api::*;
 use echo_shared::{is_hash, is_under};
-use futures_util::StreamExt as _;
-use sha2::{Digest as _, Sha256};
-use tokio::io::AsyncWriteExt as _;
 
 use crate::sources::{Account, CurseForge, Upstream};
-use crate::store::{Store, StoreError, StoredEvent, hex, random_token};
+use crate::storage::Storage;
+use crate::store::{Store, StoreError, StoredEvent, random_token};
 
 const MAX_PACK_FILES: usize = 10_000;
 const MAX_JSON: usize = 8 << 20;
@@ -37,6 +35,9 @@ pub struct Config {
 struct App {
     store: Store,
     upstream: Upstream,
+    storage: Storage,
+    /// Held while files are claimed or deleted, so nobody claims one that is about to go.
+    files: tokio::sync::Mutex<()>,
     config: Config,
     challenges: Mutex<HashMap<String, Instant>>,
     lookups: Limiter,
@@ -46,10 +47,12 @@ struct App {
 type Shared = State<Arc<App>>;
 type Reply<T> = Result<T, Refusal>;
 
-pub fn router(store: Store, upstream: Upstream, config: Config) -> Router {
+pub fn router(store: Store, upstream: Upstream, storage: Storage, config: Config) -> Router {
     let app = App {
         store,
         upstream,
+        storage,
+        files: tokio::sync::Mutex::default(),
         config,
         challenges: Mutex::default(),
         lookups: Limiter::new(30),
@@ -66,7 +69,7 @@ pub fn router(store: Store, upstream: Upstream, config: Config) -> Router {
         .route("/api/events/{code}/publish", post(publish).layer(DefaultBodyLimit::max(MAX_JSON)))
         .route("/api/events/{code}/restore/{version}", post(restore))
         .route("/api/events/{code}/organisers/{name}", put(add_organiser).merge(delete(remove_organiser)))
-        .route("/api/events/{code}/files/{sha256}", put(upload))
+        .route("/api/events/{code}/files/{sha256}", post(upload))
         .route("/files/{sha256}", get(download))
         .route("/files/curseforge/{sha1}", get(download_curseforge))
         .with_state(Arc::new(app))
@@ -137,6 +140,17 @@ impl App {
             return Err(refuse(StatusCode::FORBIDDEN, "only the owner of the event can do this"));
         }
         Ok(code)
+    }
+
+    /// Saves a new version and deletes the files nothing uses any more. Call it with `files` held.
+    async fn save(&self, code: &str, pack: echo_shared::Pack) -> Reply<u64> {
+        let (version, unused) = self.store.publish(code, pack)?;
+        for sha256 in unused {
+            if let Err(error) = self.storage.delete(&sha256).await {
+                tracing::warn!("could not delete the unused file {sha256}: {error:#}");
+            }
+        }
+        Ok(version)
     }
 
     fn check_info(&self, code: Option<&str>, info: &EventInfo) -> Reply<()> {
@@ -265,6 +279,7 @@ async fn publish(
         on_platforms.into_iter().filter(|fingerprint| !modrinth.contains_key(&fingerprint.sha1)).collect();
     let curseforge = app.upstream.curseforge(&others).await.map_err(unreachable_service("CurseForge"))?;
 
+    let _files = app.files.lock().await;
     let ours = app.config.public_url.trim_end_matches('/');
     let (mut upload, mut blocked) = (Vec::new(), Vec::new());
     for file in &mut pack.files {
@@ -293,7 +308,7 @@ async fn publish(
     if !upload.is_empty() || !blocked.is_empty() {
         return Ok(Json(Published::Incomplete { upload, blocked }));
     }
-    Ok(Json(Published::Done { version: app.store.publish(&code, pack)? }))
+    Ok(Json(Published::Done { version: app.save(&code, pack).await? }))
 }
 
 /// Publishes an earlier version again, as a new one: players always move forward.
@@ -303,66 +318,46 @@ async fn restore(
     Path((code, version)): Path<(String, u64)>,
 ) -> Reply<Json<Published>> {
     let (code, _) = app.managed(&code, &account)?;
+    let _files = app.files.lock().await;
     let pack = app.store.pack(&code, version)?.ok_or_else(|| refuse(StatusCode::NOT_FOUND, "this version is no longer kept"))?;
-    Ok(Json(Published::Done { version: app.store.publish(&code, pack)? }))
+    Ok(Json(Published::Done { version: app.save(&code, pack).await? }))
 }
 
+/// Gives a link to send the file to R2. Asking again once it is there adds it to the event.
 async fn upload(
     State(app): Shared,
     Organiser(account): Organiser,
     Path((code, sha256)): Path<(String, String)>,
-    body: Body,
-) -> Reply<StatusCode> {
+    Json(UploadRequest { size }): Json<UploadRequest>,
+) -> Reply<Json<Upload>> {
     let (code, _) = app.managed(&code, &account)?;
     if !is_hash(&sha256, 64) {
         return Err(refuse(StatusCode::BAD_REQUEST, "not a SHA-256"));
     }
     if app.store.has_upload(&code, &sha256)? {
-        return Ok(StatusCode::NO_CONTENT);
+        return Ok(Json(Upload::Ready));
     }
-    let room = app.config.event_quota.saturating_sub(app.store.used_space(&code)?);
-    let received = Incoming(app.store.incoming_file());
-    let mut file = tokio::fs::File::create(&received.0).await.map_err(StoreError::from)?;
-    let mut hasher = Sha256::new();
-    let mut size = 0;
-    let mut chunks = body.into_data_stream();
-    while let Some(chunk) = chunks.next().await {
-        let chunk = chunk.map_err(|_| refuse(StatusCode::BAD_REQUEST, "the upload was interrupted"))?;
-        size += chunk.len() as u64;
-        if size > room {
-            return Err(StoreError::QuotaExceeded.into());
-        }
-        hasher.update(&chunk);
-        file.write_all(&chunk).await.map_err(StoreError::from)?;
+    if app.store.used_space(&code)?.saturating_add(size) > app.config.event_quota {
+        return Err(StoreError::QuotaExceeded.into());
     }
-    file.sync_all().await.map_err(StoreError::from)?;
-    drop(file);
-    if hex(&hasher.finalize()) != sha256 {
-        return Err(refuse(StatusCode::BAD_REQUEST, "the file was damaged during the upload"));
+    let _files = app.files.lock().await;
+    if app.storage.size(&sha256).await.map_err(unreachable_service("the file storage"))? == Some(size) {
+        app.store.add_upload(&code, &sha256, size, app.config.event_quota)?;
+        return Ok(Json(Upload::Ready));
     }
-    app.store.add_upload(&code, &sha256, size, &received.0, app.config.event_quota)?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-/// A file being received, deleted unless it was moved to its final place.
-struct Incoming(std::path::PathBuf);
-
-impl Drop for Incoming {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
+    let (url, headers) = app.storage.upload_link(&sha256, size);
+    Ok(Json(Upload::Send { url, headers }))
 }
 
 // --- Files
 
+/// Packs keep this lasting address; the R2 link behind it expires.
 async fn download(State(app): Shared, Path(sha256): Path<String>) -> Reply<Response> {
-    let missing = || refuse(StatusCode::NOT_FOUND, "no such file");
-    if !is_hash(&sha256, 64) {
-        return Err(missing());
+    if !is_hash(&sha256, 64) || !app.store.is_hosted(&sha256)? {
+        return Err(refuse(StatusCode::NOT_FOUND, "no such file"));
     }
-    let file = tokio::fs::File::open(app.store.file(&sha256)).await.map_err(|_| missing())?;
-    let size = file.metadata().await.map_err(StoreError::from)?.len();
-    Ok(attachment(Some(size), Body::from_stream(tokio_util::io::ReaderStream::with_capacity(file, 64 * 1024))))
+    let headers = [(header::LOCATION, app.storage.download_link(&sha256)), (header::CACHE_CONTROL, "no-store".into())];
+    Ok((StatusCode::TEMPORARY_REDIRECT, headers).into_response())
 }
 
 /// Passes a CurseForge file through without keeping it: only our key can fetch it.
@@ -475,17 +470,50 @@ impl IntoResponse for Refusal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::hex;
     use echo_shared::{FORMAT, Loader, Pack, PackFile};
     use reqwest::{Client, Method, RequestBuilder};
     use serde::Deserialize;
     use serde_json::{Value, json};
+    use sha2::{Digest as _, Sha256};
     use std::collections::BTreeMap;
 
-    /// Our server, talking to stand-ins for Mojang, Modrinth and CurseForge.
+    /// Our server, talking to stand-ins for Mojang, Modrinth, CurseForge and R2.
     struct Fixture {
         url: String,
         http: Client,
+        bucket: Files,
         _data: tempfile::TempDir,
+    }
+
+    type Files = Arc<Mutex<BTreeMap<String, String>>>;
+
+    /// Like R2, takes only the headers that were signed, and only the content they announce.
+    fn bucket(files: Files) -> Router {
+        type Query = axum::extract::Query<HashMap<String, String>>;
+        Router::new()
+            .route(
+                "/bucket/files/{sha256}",
+                get(|State(files): State<Files>, Path(sha256): Path<String>, query: Query| async move {
+                    assert!(query.contains_key("X-Amz-Signature"));
+                    files.lock().unwrap().get(&sha256).cloned().ok_or(StatusCode::NOT_FOUND)
+                })
+                .put(|State(files): State<Files>, Path(sha256): Path<String>, query: Query, headers: HeaderMap, body: String| async move {
+                    use base64::Engine as _;
+                    assert_eq!(query["X-Amz-SignedHeaders"], "content-length;host;x-amz-checksum-sha256");
+                    let checksum = base64::prelude::BASE64_STANDARD.encode(Sha256::digest(&body));
+                    if headers["x-amz-checksum-sha256"] != checksum {
+                        return StatusCode::BAD_REQUEST;
+                    }
+                    files.lock().unwrap().insert(sha256, body);
+                    StatusCode::OK
+                })
+                .delete(|State(files): State<Files>, Path(sha256): Path<String>| async move {
+                    files.lock().unwrap().remove(&sha256);
+                    StatusCode::NO_CONTENT
+                }),
+            )
+            .with_state(files)
     }
 
     fn sha256(text: &str) -> String {
@@ -550,19 +578,21 @@ mod tests {
 
     impl Fixture {
         async fn new(allowed: &[&str]) -> Self {
+            let files = Files::default();
             let data = tempfile::tempdir().unwrap();
             let store = Store::open(data.path()).unwrap();
             for name in allowed {
                 store.allow(&Account { id: format!("id-{name}"), name: name.to_string() }).unwrap();
             }
-            let others = serve(stand_ins()).await;
+            let others = serve(stand_ins().merge(bucket(files.clone()))).await;
             let mut upstream = Upstream::new(Some("secret-key".into())).unwrap();
             upstream.mojang_sessions = others.clone();
             upstream.modrinth = others.clone();
+            let storage = Storage::new(&others, "bucket".into(), "id".into(), "secret".into()).unwrap();
             upstream.curseforge = others;
             let config = Config { public_url: "https://echo.test/".into(), address_header: Some(HeaderName::from_static("x-forwarded-for")), event_quota: 100 };
-            let url = serve(router(store, upstream, config)).await;
-            Self { url, http: Client::new(), _data: data }
+            let url = serve(router(store, upstream, storage, config)).await;
+            Self { url, http: Client::new(), bucket: files, _data: data }
         }
 
         fn call(&self, method: Method, path: &str, token: &str) -> RequestBuilder {
@@ -593,7 +623,20 @@ mod tests {
 
         async fn upload(&self, code: &str, token: &str, sha256: &str, text: &str) -> StatusCode {
             let path = format!("/api/events/{code}/files/{sha256}");
-            self.call(Method::PUT, &path, token).body(text.to_owned()).send().await.unwrap().status()
+            let ask = || self.call(Method::POST, &path, token).json(&UploadRequest { size: text.len() as u64 }).send();
+            let reply = ask().await.unwrap();
+            if reply.status() != 200 {
+                return reply.status();
+            }
+            let Upload::Send { url, headers } = reply.json().await.unwrap() else { return StatusCode::OK };
+            let request = headers.iter().fold(self.http.put(url), |request, (name, value)| request.header(name, value));
+            let sent = request.body(text.to_owned()).send().await.unwrap().status();
+            if sent != 200 {
+                return sent;
+            }
+            let reply = ask().await.unwrap();
+            assert_eq!(reply.json::<Upload>().await.unwrap(), Upload::Ready);
+            StatusCode::OK
         }
 
         async fn status(&self, method: Method, path: &str, token: &str) -> StatusCode {
@@ -670,8 +713,9 @@ mod tests {
         assert_eq!(f.publish(&code, &token, &wanted).await, missing);
 
         wanted.may_redistribute = vec![sha256("closed")];
+        assert_eq!(f.status(Method::GET, &format!("/files/{}", sha256("personal")), "").await, 404);
         for text in ["personal", "config", "closed"] {
-            assert_eq!(f.upload(&code, &token, &sha256(text), text).await, 204);
+            assert_eq!(f.upload(&code, &token, &sha256(text), text).await, 200);
         }
         assert_eq!(f.publish(&code, &token, &wanted).await, Published::Done { version: 1 });
 
@@ -691,7 +735,7 @@ mod tests {
         ]);
 
         let file = f.call(Method::GET, &format!("/files/{}", sha256("personal")), "").send().await.unwrap();
-        assert_eq!(file.headers()["content-type"], "application/octet-stream");
+        assert!(file.url().query().unwrap().contains("response-content-disposition=attachment"));
         assert_eq!(file.text().await.unwrap(), "personal");
         for path in ["/files/..%2Fecho.db", "/files/echo.db", "/files/curseforge/unknown"] {
             assert_eq!(f.status(Method::GET, path, "").await, 404, "{path}");
@@ -736,6 +780,7 @@ mod tests {
         }
         let has = async |text: &str| f.status(Method::GET, &format!("/files/{}", sha256(text)), "").await == 200;
         assert!(!has("v1").await);
+        assert!(!f.bucket.lock().unwrap().contains_key(&sha256("v1")));
         assert!(has("v2").await);
         assert_eq!(f.status(Method::POST, &format!("/api/events/{code}/restore/1"), &token).await, 404);
         assert_eq!(f.status(Method::POST, &format!("/api/events/{code}/restore/2"), &token).await, 200);
@@ -753,11 +798,13 @@ mod tests {
         assert_eq!(f.upload(&code, &token, &sha256("good"), "evil").await, 400);
         assert_eq!(f.upload(&code, &token, "..%2Fecho.db", "evil").await, 400);
         let big = "x".repeat(60);
-        assert_eq!(f.upload(&code, &token, &sha256(&big), &big).await, 204);
+        assert_eq!(f.upload(&code, &token, &sha256(&big), &big).await, 200);
+        // Sending it twice costs nothing.
+        assert_eq!(f.upload(&code, &token, &sha256(&big), &big).await, 200);
         let more = "y".repeat(60);
         assert_eq!(f.upload(&code, &token, &sha256(&more), &more).await, 413);
-        // Nothing half-received stays behind.
-        assert_eq!(std::fs::read_dir(f._data.path().join("files")).unwrap().count(), 1);
+        assert_eq!(f.upload(&code, &token, &sha256(""), "").await, 200);
+        assert_eq!(f.bucket.lock().unwrap().len(), 2);
 
         let mut bad = request(&[("../a", "a", 'b', 0)]);
         let publish = format!("/api/events/{code}/publish");
@@ -765,6 +812,14 @@ mod tests {
         bad.pack.files.clear();
         bad.pack.minecraft = "../1.21".into();
         assert_eq!(f.call(Method::POST, &publish, &token).json(&bad).send().await.unwrap().status(), 400);
+    }
+
+    #[tokio::test]
+    async fn the_storage_check_passes_on_a_bucket_that_verifies_files() {
+        let files = Files::default();
+        let url = serve(bucket(files.clone())).await;
+        Storage::new(&url, "bucket".into(), "id".into(), "secret".into()).unwrap().check().await.unwrap();
+        assert!(files.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
