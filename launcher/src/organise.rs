@@ -13,7 +13,7 @@ use jiff::Timestamp;
 use rust_i18n::t;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::publish::{self, Draft, Entry, Rule};
+use crate::publish::{self, Draft, Entry, Extra, Rule};
 use crate::tokens::*;
 use crate::ui::{self, Look};
 use crate::worker::{Command, Open, Organised, Task};
@@ -55,12 +55,18 @@ pub struct Organise {
 
     folder: Option<PathBuf>,
     entries: Vec<Entry>,
-    options: Vec<PackOption>,
+    extras: Vec<Extra>,
+    /// The files page differs from what is published.
+    touched: bool,
     minecraft: Entity<InputState>,
     loader: Loader,
     loader_version: Entity<InputState>,
 
     member: Entity<InputState>,
+    /// Asking before what was typed is lost.
+    leaving: bool,
+    /// The next answer is about the details, so they are filled again. Others leave what was typed.
+    saving: bool,
 }
 
 impl Organise {
@@ -90,11 +96,14 @@ impl Organise {
             banner: None,
             folder: None,
             entries: vec![],
-            options: vec![],
+            extras: vec![],
+            touched: false,
             minecraft,
             loader: Loader::Fabric,
             loader_version,
             member,
+            leaving: false,
+            saving: false,
         }
     }
 
@@ -103,7 +112,8 @@ impl Organise {
         let before = self.data.open.as_ref().map(|open| open.code.clone());
         let created = self.page == Page::New && data.open.is_some();
         let fresh = data.error.is_none() && data.blocked.is_empty();
-        self.busy = false;
+        let saved = std::mem::take(&mut self.saving) && fresh;
+        (self.busy, self.leaving) = (false, false);
         self.error = data.error.clone();
         self.data = data;
         match self.data.open.clone() {
@@ -116,7 +126,7 @@ impl Organise {
                     self.tab = if created && fresh { Tab::Files } else { Tab::Details };
                 }
                 // A new event whose picture failed keeps it, to try again.
-                if (other && !created) || fresh {
+                if (other && !created) || saved {
                     self.fill_details(window, cx);
                 }
                 if other || (fresh && self.tab == Tab::Files) {
@@ -150,31 +160,40 @@ impl Organise {
         set(&self.minecraft, pack.map_or("", |pack| &pack.minecraft), window, cx);
         set(&self.loader_version, pack.map_or("", |pack| &pack.loader_version), window, cx);
         self.loader = pack.map_or(Loader::Fabric, |pack| pack.loader);
-        self.options = pack.map(|pack| pack.options.clone()).unwrap_or_default();
-        (self.folder, self.entries) = (None, vec![]);
+        (self.folder, self.entries, self.extras, self.touched) = (None, vec![], vec![], false);
         if let Some(folder) = open.folder.clone() {
-            self.read_folder(folder, cx);
+            self.read_folder(folder, window, cx);
         }
     }
 
     /// Lists the folder in the background: it can hold thousands of files.
-    fn read_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+    fn read_folder(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let pack = self.data.open.as_ref().and_then(|open| open.pack.clone());
         let read = folder.clone();
-        let entries = cx.background_spawn(async move { publish::entries(&read, pack.as_ref()) });
+        let entries = cx.background_spawn(async move {
+            let extras = pack.as_ref().map(|pack| publish::extras(&read, pack)).unwrap_or_default();
+            Ok::<_, std::io::Error>((publish::entries(&read, pack.as_ref())?, extras, publish::versions(&read)))
+        });
         self.folder = Some(folder.clone());
         self.entries.clear();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let entries = entries.await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 // Another folder or event was opened meanwhile.
                 if this.folder.as_ref() != Some(&folder) {
                     return;
                 }
                 match entries {
-                    Ok(entries) => this.entries = entries,
+                    Ok((entries, extras, versions)) => {
+                        (this.entries, this.extras) = (entries, extras);
+                        if let Some(versions) = versions {
+                            this.loader = versions.loader;
+                            set(&this.minecraft, &versions.minecraft, window, cx);
+                            set(&this.loader_version, &versions.loader_version, window, cx);
+                        }
+                    }
                     Err(error) => {
-                        eprintln!("{}: {error}", folder.display());
+                        tracing::warn!("{}: {error}", folder.display());
                         this.folder = None;
                         this.error = Some(t!("unreadable", path = folder.display()).into());
                     }
@@ -185,13 +204,20 @@ impl Organise {
         .detach();
     }
 
-    fn pick(&self, directories: bool, multiple: bool, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, Vec<PathBuf>, &mut Context<Self>) + 'static) {
+    fn pick(
+        &self,
+        directories: bool,
+        multiple: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Vec<PathBuf>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let paths = cx.prompt_for_paths(PathPromptOptions { files: !directories, directories, multiple, prompt: None });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let picked = paths.await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 match picked {
-                    Ok(Ok(Some(paths))) => then(this, paths, cx),
+                    Ok(Ok(Some(paths))) => then(this, paths, window, cx),
                     Ok(Err(error)) => this.error = Some(t!("no_file_window", error = error).into()),
                     _ => {}
                 }
@@ -201,17 +227,23 @@ impl Organise {
         .detach();
     }
 
-    fn add_options(&mut self, paths: Vec<PathBuf>) {
+    fn add_extras(&mut self, paths: Vec<PathBuf>) {
         let Some(folder) = &self.folder else { return };
         for path in paths {
             let inside = path.strip_prefix(folder).ok().and_then(|path| path.to_str()).map(|path| path.replace('\\', "/"));
-            let Some(id) = inside else {
+            let Some(path_inside) = inside else {
                 self.error = Some(t!("not_in_folder", path = path.display()).into());
                 continue;
             };
-            if !self.options.iter().any(|option| option.id == id) {
+            if !self.extras.iter().any(|extra| extra.path == path_inside) {
                 let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                self.options.push(PackOption { id, name, default: false });
+                // An older file may have left this id to an extra that follows another file now.
+                let mut id = path_inside.clone();
+                while self.extras.iter().any(|extra| extra.option.id == id) {
+                    id.push('+');
+                }
+                self.extras.push(Extra { option: PackOption { id, name, default: false }, path: path_inside });
+                self.touched = true;
             }
         }
     }
@@ -253,10 +285,27 @@ impl Organise {
         Ok(EventInfo { name, description, address, starts_at, memory_mb, banner })
     }
 
+    /// Whether leaving would lose something.
+    fn unsaved(&self, cx: &App) -> bool {
+        let details = self.info(cx);
+        self.banner.is_some()
+            || match (self.page, self.event()) {
+                (Page::New, _) => details.as_ref() != Ok(&EventInfo::default()),
+                (Page::Event, Some(event)) => self.touched || details.as_ref() != Ok(&event.info),
+                _ => false,
+            }
+    }
+
+    fn leave(&mut self, cx: &mut Context<Self>) {
+        (self.page, self.error, self.data.open, self.banner, self.leaving) = (Page::List, None, None, None, false);
+        cx.notify();
+    }
+
     fn save(&mut self, cx: &mut Context<Self>) {
         match self.info(cx) {
             Ok(info) => {
                 let code = self.event().map(|event| event.code.clone());
+                self.saving = true;
                 self.run(Task::Save { code, info, banner: self.banner.clone() }, cx);
             }
             Err(error) => {
@@ -275,7 +324,7 @@ impl Organise {
             loader: self.loader,
             loader_version: self.loader_version.read(cx).value().into(),
             entries: self.entries.clone(),
-            options: self.options.clone(),
+            extras: self.extras.clone(),
             may_share,
         };
         self.run(Task::Publish(draft), cx);
@@ -342,8 +391,8 @@ impl Organise {
             (None, true) => t!("chosen").into(),
             (None, false) => String::new(),
         };
-        let choose = self.button("banner", t!("choose"), Look::Secondary, window, cx, |this, _, cx| {
-            this.pick(false, false, cx, |this, paths, _| this.banner = paths.into_iter().next());
+        let choose = self.button("banner", t!("choose"), Look::Secondary, window, cx, |this, window, cx| {
+            this.pick(false, false, window, cx, |this, paths, _, _| this.banner = paths.into_iter().next());
         });
         let close = event.filter(|event| event.is_owner).map(|event| {
             let (code, closed) = (event.code.clone(), !event.disabled);
@@ -379,11 +428,12 @@ impl Organise {
         if event.disabled {
             return div().child(ui::quiet(t!("reopen_first")));
         }
-        let choose = self.button("folder", t!("choose"), Look::Secondary, window, cx, |this, _, cx| {
-            this.pick(true, false, cx, |this, paths, cx| {
+        let choose = self.button("folder", t!("choose"), Look::Secondary, window, cx, |this, window, cx| {
+            this.pick(true, false, window, cx, |this, paths, window, cx| {
                 if let Some(folder) = paths.into_iter().next() {
                     this.error = None;
-                    this.read_folder(folder, cx);
+                    this.touched = true;
+                    this.read_folder(publish::game_folder(folder), window, cx);
                 }
             });
         });
@@ -394,7 +444,7 @@ impl Organise {
             let weak = weak.clone();
             move |loader, _, cx| {
                 let _ = weak.update(cx, |this, cx| {
-                    this.loader = loader;
+                    (this.loader, this.touched) = (loader, true);
                     cx.notify();
                 });
             }
@@ -423,6 +473,7 @@ impl Organise {
                     let _ = weak.update(cx, |this, cx| {
                         if let Some(entry) = this.entries.get_mut(index) {
                             entry.rule = rule;
+                            this.touched = true;
                         }
                         cx.notify();
                     });
@@ -431,33 +482,36 @@ impl Organise {
             })
             .collect();
 
-        let options: Vec<_> = self
-            .options
+        let extras: Vec<_> = self
+            .extras
             .iter()
             .enumerate()
-            .map(|(index, option)| {
+            .map(|(index, Extra { option, path })| {
                 let switch = ui::switch(("default", index), format!("{} {}", option.name, t!("on_by_default")), option.default, window, cx)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(option) = this.options.get_mut(index) {
-                            option.default = !option.default;
+                        if let Some(extra) = this.extras.get_mut(index) {
+                            extra.option.default = !extra.option.default;
+                            this.touched = true;
                         }
                         cx.notify();
                     }));
                 let remove = self
                     .button(("drop", index), t!("remove"), Look::Secondary, window, cx, move |this, _, cx| {
-                        if index < this.options.len() {
-                            this.options.remove(index);
+                        if index < this.extras.len() {
+                            this.extras.remove(index);
+                            this.touched = true;
                         }
                         cx.notify();
                     })
                     .aria_label(format!("{} {}", t!("remove"), option.name));
                 let actions = div().flex().items_center().gap(px(MD_PX)).child(ui::quiet(t!("on_by_default"))).child(switch).child(remove);
-                ui::row(index, option.name.clone(), "", actions)
+                let file = path.rsplit('/').next().filter(|file| !file.starts_with(&option.name)).unwrap_or_default().to_owned();
+                ui::row(index, option.name.clone(), file, actions)
             })
             .collect();
-        let add = self.button("add-extra", t!("add_extras"), Look::Secondary, window, cx, |this, _, cx| {
+        let add = self.button("add-extra", t!("add_extras"), Look::Secondary, window, cx, |this, window, cx| {
             this.error = None;
-            this.pick(false, true, cx, |this, paths, _| this.add_options(paths));
+            this.pick(false, true, window, cx, |this, paths, _, _| this.add_extras(paths));
         });
 
         let filled = |input: &Entity<InputState>| !input.read(cx).value().trim().is_empty();
@@ -492,7 +546,7 @@ impl Organise {
             .child(div().mt(px(LG_PX)).child(loaders))
             .child(versions.mt(px(MD_PX)))
             .when(!self.entries.is_empty(), |files| {
-                files.child(section(t!("extras"))).children(options).child(div().flex().mt(px(SM_PX)).child(add))
+                files.child(section(t!("extras"))).children(extras).child(div().flex().mt(px(SM_PX)).child(add))
             })
             .children(self.error.clone().map(|error| ui::error(error).mt(px(LG_PX))))
             .child(div().flex().mt(px(LG_PX)).child(publish))
@@ -588,11 +642,22 @@ impl Render for Organise {
         let back = self.button("back", t!("back"), Look::Secondary, window, cx, move |this, _, cx| {
             if list {
                 let _ = this.commands.send(Command::Home);
-            } else {
-                (this.page, this.error, this.data.open) = (Page::List, None, None);
+            } else if this.unsaved(cx) {
+                this.leaving = true;
                 cx.notify();
+            } else {
+                this.leave(cx);
             }
         });
+        if self.leaving {
+            let cancel = self.button("cancel", t!("cancel"), Look::Secondary, window, cx, |this, _, cx| {
+                this.leaving = false;
+                cx.notify();
+            });
+            let discard = self.button("discard", t!("discard"), Look::Danger, window, cx, |this, _, cx| this.leave(cx));
+            let content = ui::dialog(t!("discard_title"), ui::quiet(t!("discard_loss")), cancel, discard);
+            return ui::screen(Empty, content, window, cx);
+        }
         let content = match (self.page, self.event().cloned()) {
             (Page::New, _) => ui::page(t!("new_event")).child(self.details(window, cx)).into_any_element(),
             (Page::Event, Some(_)) if !self.data.blocked.is_empty() => self.blocked(window, cx).into_any_element(),
@@ -664,7 +729,7 @@ mod tests {
             files: vec![],
             locks: vec![],
             player_owned: vec![],
-            options: vec![PackOption { id: "mods/iris.jar".into(), name: "iris".into(), default: true }],
+            options: vec![],
         };
         let open = Some(Open { code: "K7QF-M2XR".into(), pack: Some(pack), folder: None });
         let base = Organised { events, open, ..Default::default() };
@@ -676,6 +741,7 @@ mod tests {
             ("organise-files", Page::Event, Tab::Files, base.clone()),
             ("organise-team", Page::Event, Tab::Team, Organised { error: Some(t!("unknown_organiser").into()), ..base.clone() }),
             ("organise-blocked", Page::Event, Tab::Files, Organised { blocked, ..base.clone() }),
+            ("organise-leave", Page::Event, Tab::Details, base.clone()),
             ("organise-new", Page::New, Tab::Details, base.clone()),
         ] {
             ui::tests::picture(name, move |window, cx| {
@@ -685,7 +751,16 @@ mod tests {
                 if page == Page::New {
                     organise.fill_details(window, cx);
                 }
+                assert!(!organise.unsaved(cx), "{name}: nothing was changed yet");
+                if page != Page::List {
+                    let name = organise.name.read(cx).value();
+                    set(&organise.name, "Another name", window, cx);
+                    assert!(organise.unsaved(cx));
+                    set(&organise.name, &name, window, cx);
+                }
                 let entry = |name: &str, is_folder, size, rule| Entry { name: name.into(), is_folder, size, rule };
+                organise.leaving = name == "organise-leave";
+                organise.extras = vec![Extra { option: PackOption { id: "mods/iris.jar".into(), name: "iris".into(), default: true }, path: "mods/iris.jar".into() }];
                 organise.folder = Some("/home/nooxee/koth/minecraft".into());
                 organise.entries = vec![
                     entry("config", true, 900_000, Rule::Free),

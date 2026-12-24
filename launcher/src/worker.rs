@@ -15,7 +15,7 @@ use lighty_launcher::prelude::*;
 use rust_i18n::t;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use crate::events::{Joined, Library, NoEvent, Server, Status, download_size};
+use crate::events::{Joined, Library, NoEvent, Server, Status, download_size, join_argument, minecraft_name};
 use crate::publish::{self, Draft, Trouble};
 use crate::sync::Outcome;
 use crate::token;
@@ -32,6 +32,8 @@ pub enum Command {
     Play { code: String, repair: bool },
     /// Switches an extra of a pack on or off.
     Choose { code: String, option: String, on: bool },
+    /// `None` leaves the choice to the organiser.
+    SetMemory { code: String, memory_mb: Option<u32> },
     /// Deletes the event from this computer.
     Remove(String),
     Home,
@@ -99,6 +101,8 @@ pub struct Row {
     pub organiser: String,
     pub status: Status,
     pub installed: bool,
+    /// Memory the player chose for the game.
+    pub memory_mb: Option<u32>,
     /// The extras, and whether they are on.
     pub options: Vec<(PackOption, bool)>,
     /// The picture, once downloaded.
@@ -130,6 +134,13 @@ async fn run(mut commands: UnboundedReceiver<Command>, states: UnboundedSender<S
     };
     let mut desk = Desk { states: states.clone(), server, library: Library::open(AppState::data_dir()), profile: None, token: None, managed: vec![] };
 
+    if cfg!(windows) && !cfg!(debug_assertions) {
+        tokio::spawn(async {
+            if let Err(error) = crate::update::download(AppState::data_dir().join("update")).await {
+                tracing::warn!("looking for an update: {error:#}");
+            }
+        });
+    }
     show(State::Working(t!("signing_in").into()));
     // To see the screens without an account. There is no profile, so Play installs but starts nothing.
     let skip = cfg!(debug_assertions) && std::env::var_os("ECHO_SKIP_SIGN_IN").is_some();
@@ -175,6 +186,11 @@ async fn run(mut commands: UnboundedReceiver<Command>, states: UnboundedSender<S
             }
             Command::Home => desk.home(Overview::default()),
             Command::Organise(task) => desk.organise(task).await,
+            Command::SetMemory { code, memory_mb } => {
+                desk.library.set_memory(&code, memory_mb);
+                desk.save();
+                desk.home(Overview::default());
+            }
             Command::Remove(code) => {
                 let notice = desk.library.remove(&code).err().map(|error| explain("not_removed", &error));
                 desk.home(Overview { notice, ..Default::default() });
@@ -224,7 +240,7 @@ impl Desk {
             let on = joined.options();
             let options = pack.iter().flat_map(|pack| &pack.options);
             let installed = self.library.instance(code).installed_pack().unwrap_or_else(|error| {
-                eprintln!("{code}: {error:#}");
+                tracing::warn!("{code}: {error:#}");
                 None
             });
             Row {
@@ -233,6 +249,7 @@ impl Desk {
                 organiser: organiser.clone(),
                 status: joined.status(installed.as_ref()),
                 installed: installed.is_some(),
+                memory_mb: joined.memory_mb,
                 options: options.map(|option| (option.clone(), on.contains(&option.id))).collect(),
                 banner: self.library.banner(&joined.event).filter(|path| path.exists()),
             }
@@ -253,6 +270,7 @@ impl Desk {
             self.update(code, found);
         }
         self.save();
+        self.library.tidy();
         self.home_with_banners(Overview { notice, ..Default::default() }).await;
     }
 
@@ -264,7 +282,7 @@ impl Desk {
             Some(async move {
                 let sha256 = joined.event.info.banner.as_deref().unwrap_or_default();
                 let result = self.server.banner(sha256, &path).await;
-                result.inspect_err(|error| eprintln!("the banner of {}: {error:#}", joined.event.code)).is_ok()
+                result.inspect_err(|error| tracing::warn!("the banner of {}: {error:#}", joined.event.code)).is_ok()
             })
         });
         let fetched = tokio::time::timeout(Duration::from_secs(20), join_all(missing)).await;
@@ -284,7 +302,7 @@ impl Desk {
 
     fn save(&self) {
         if let Err(error) = self.library.save() {
-            eprintln!("the list of events could not be saved: {error:#}");
+            tracing::warn!("the list of events could not be saved: {error:#}");
         }
     }
 
@@ -364,7 +382,7 @@ impl Desk {
                 let saved = std::fs::create_dir_all(AppState::data_dir())
                     .and_then(|()| std::fs::write(self.folders_file(), serde_json::to_vec(&folders)?));
                 if let Err(error) = saved {
-                    eprintln!("the folder could not be remembered: {error}");
+                    tracing::warn!("the folder could not be remembered: {error}");
                 }
                 let sent = |done, total| self.show(State::Progress { title: t!("publishing").into(), done, total });
                 if let publish::Outcome::Blocked(paths) = server.publish(token, draft, sent).await? {
@@ -415,7 +433,7 @@ impl Desk {
         }
         let Some(profile) = &self.profile else { return Ok(Played::Done) };
         self.show(State::Working(t!("preparing").into()));
-        Ok(match run_game(event, pack, instance.game_dir(), profile, &self.states).await? {
+        Ok(match run_game(joined, pack, instance.game_dir(), self.library.minecraft(pack), profile, &self.states).await? {
             Some(0) | None => Played::Done,
             Some(status) => Played::Crashed(status),
         })
@@ -451,7 +469,7 @@ fn play_error(error: &anyhow::Error) -> String {
 
 /// The message to show. The cause only helps us, so it goes to the log.
 fn explain(message: &str, cause: &dyn std::fmt::Display) -> String {
-    eprintln!("{message}: {cause:#}");
+    tracing::warn!("{message}: {cause:#}");
     t!(message).into()
 }
 
@@ -512,29 +530,40 @@ async fn keyring_task<T: Send + 'static>(
     Ok(tokio::task::spawn_blocking(task).await??)
 }
 
-/// Returns the game's exit code.
-async fn run_game(
-    event: &EchoEvent,
-    pack: &Pack,
-    game_dir: PathBuf,
-    profile: &UserProfile,
-    states: &UnboundedSender<State>,
-) -> anyhow::Result<Option<i32>> {
-    let loader = match pack.loader {
+/// How the game library names a version.
+pub fn version(minecraft: &str, loader: echo_shared::Loader, loader_version: &str) -> VersionBuilder<Loader> {
+    // Also what the library caches the version under.
+    let name = minecraft_name(minecraft, loader, loader_version);
+    let loader = match loader {
         echo_shared::Loader::Vanilla => Loader::Vanilla,
         echo_shared::Loader::Fabric => Loader::Fabric,
         echo_shared::Loader::Quilt => Loader::Quilt,
         echo_shared::Loader::Forge => Loader::Forge,
         echo_shared::Loader::NeoForge => Loader::NeoForge,
     };
-    let mut instance = VersionBuilder::new(&event.code, loader, &pack.loader_version, &pack.minecraft);
-    // ponytail: each event keeps its own copy of Minecraft. Share the assets if disk space becomes a problem.
-    instance.game_dirs = game_dir.clone();
+    VersionBuilder::new(&name, loader, loader_version, minecraft)
+}
+
+/// Returns the game's exit code.
+async fn run_game(
+    joined: &Joined,
+    pack: &Pack,
+    game_dir: PathBuf,
+    minecraft: PathBuf,
+    profile: &UserProfile,
+    states: &UnboundedSender<State>,
+) -> anyhow::Result<Option<i32>> {
+    let mut instance = version(&pack.minecraft, pack.loader, &pack.loader_version);
+    instance.game_dirs = minecraft;
     instance.runtime_dir = game_dir;
     let mut events = EVENT_BUS.subscribe();
     let (mut done, mut total) = (0, 0);
-    let mut options = instance.launch(profile, JavaDistribution::Temurin).with_event_bus(&EVENT_BUS).with_jvm_options();
-    if let Some(memory) = event.info.memory_mb {
+    let mut arguments = instance.launch(profile, JavaDistribution::Temurin).with_event_bus(&EVENT_BUS).with_arguments();
+    for (name, value) in join_argument(&pack.minecraft, &joined.event.info.address) {
+        arguments = arguments.set(name, value);
+    }
+    let mut options = arguments.done().with_jvm_options();
+    if let Some(memory) = joined.memory_mb.or(joined.event.info.memory_mb) {
         options = options.set("Xmx", format!("{memory}M"));
     }
     let launch = options.done().run();

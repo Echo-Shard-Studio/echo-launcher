@@ -401,7 +401,7 @@ where
     let java_runtime = JavaRuntime::new(java_path);
     lighty_core::trace_info!("[Launch] Executing game...");
 
-    match java_runtime.execute(arguments, builder.game_dirs()).await {
+    match java_runtime.execute(arguments, builder.runtime_dir()).await {
         Ok(child) => {
             let pid = child.id().ok_or(InstallerError::NoPid)?;
 

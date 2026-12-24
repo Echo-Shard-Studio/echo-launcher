@@ -8,7 +8,7 @@ use echo_shared::api::*;
 use echo_shared::{FORMAT, Loader, Lock, LockMode, Pack, PackError, PackFile, PackOption, sha256_file};
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use lighty_launcher::auth::ExposeSecret as _;
-use lighty_launcher::prelude::UserProfile;
+use lighty_launcher::prelude::{LoaderExtensions as _, UserProfile};
 use reqwest::{Body, Client, Method, StatusCode};
 use rust_i18n::t;
 use serde::Serialize;
@@ -17,6 +17,7 @@ use serde_json::json;
 use tokio::io::AsyncReadExt as _;
 
 use crate::events::{MAX_BANNER, Server, is_picture};
+use crate::worker::version;
 
 const MOJANG_SESSIONS: &str = "https://sessionserver.mojang.com";
 const PARALLEL_UPLOADS: usize = 4;
@@ -62,7 +63,7 @@ impl Trouble {
 impl From<reqwest::Error> for Trouble {
     fn from(error: reqwest::Error) -> Self {
         // Storage links are secret while they last.
-        eprintln!("{:#}", anyhow::Error::from(error.without_url()));
+        tracing::warn!("{:#}", anyhow::Error::from(error.without_url()));
         Self::NoConnection
     }
 }
@@ -85,6 +86,21 @@ pub struct Entry {
     pub rule: Rule,
 }
 
+/// The versions a game folder was made for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Versions {
+    pub minecraft: String,
+    pub loader: Loader,
+    pub loader_version: String,
+}
+
+/// An extra, and where its file is now. Its id stays when the file changes name, so players keep their choice.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Extra {
+    pub option: PackOption,
+    pub path: String,
+}
+
 /// A pack about to be published.
 #[derive(Debug, Clone)]
 pub struct Draft {
@@ -94,9 +110,8 @@ pub struct Draft {
     pub loader: Loader,
     pub loader_version: String,
     pub entries: Vec<Entry>,
-    /// The id of an extra is the path of its file.
-    // ponytail: one file per extra, forgotten when the file changes name. Give extras names of their own if that hurts.
-    pub options: Vec<PackOption>,
+    // ponytail: one file per extra. Let an extra hold several if organisers ask for it.
+    pub extras: Vec<Extra>,
     /// Paths the organiser confirmed they may share.
     pub may_share: Vec<String>,
 }
@@ -130,6 +145,77 @@ pub fn entries(folder: &Path, pack: Option<&Pack>) -> std::io::Result<Vec<Entry>
     Ok(entries)
 }
 
+/// The game folder inside `picked`, which may be the instance holding it.
+pub fn game_folder(picked: PathBuf) -> PathBuf {
+    let inside = [".minecraft", "minecraft"].map(|name| picked.join(name));
+    match inside.into_iter().find(|folder| folder.is_dir()) {
+        Some(folder) if !picked.join("mods").is_dir() => folder,
+        _ => picked,
+    }
+}
+
+/// Reads the versions from what Prism Launcher, MultiMC or CurseForge keep beside the game.
+pub fn versions(folder: &Path) -> Option<Versions> {
+    let json = |path: PathBuf| serde_json::from_slice::<serde_json::Value>(&std::fs::read(path).ok()?).ok();
+    let loader = |name: &str| match name {
+        "net.fabricmc.fabric-loader" | "fabric" => Some(Loader::Fabric),
+        "org.quiltmc.quilt-loader" | "quilt" => Some(Loader::Quilt),
+        "net.minecraftforge" | "forge" => Some(Loader::Forge),
+        "net.neoforged" | "neoforge" => Some(Loader::NeoForge),
+        _ => None,
+    };
+    if let Some(instance) = json(folder.parent()?.join("mmc-pack.json")) {
+        let parts: Vec<(&str, &str)> =
+            instance["components"].as_array()?.iter().filter_map(|part| Some((part["uid"].as_str()?, part["version"].as_str()?))).collect();
+        let minecraft = parts.iter().find(|(uid, _)| *uid == "net.minecraft")?.1.to_owned();
+        let found = parts.iter().find_map(|(uid, version)| Some((loader(uid)?, (*version).to_owned())));
+        let (loader, loader_version) = found.unwrap_or((Loader::Vanilla, String::new()));
+        return Some(Versions { minecraft, loader, loader_version });
+    }
+    let instance = json(folder.join("minecraftinstance.json"))?;
+    let minecraft = instance["gameVersion"].as_str().or(instance["baseModLoader"]["minecraftVersion"].as_str())?.to_owned();
+    // Such as "neoforge-21.1.90" or "fabric-0.16.14-1.21.1".
+    let found = instance["baseModLoader"]["name"].as_str().and_then(|name| {
+        let (name, version) = name.split_once('-')?;
+        Some((loader(name)?, version.strip_suffix(&format!("-{minecraft}")).unwrap_or(version).to_owned()))
+    });
+    let (loader, loader_version) = found.unwrap_or((Loader::Vanilla, String::new()));
+    Some(Versions { minecraft, loader, loader_version })
+}
+
+/// The extras of `pack`, following files whose version changed.
+pub fn extras(folder: &Path, pack: &Pack) -> Vec<Extra> {
+    let file = |id: &str| pack.files.iter().find(|file| file.option.as_deref() == Some(id));
+    let extras = pack.options.iter().filter_map(|option| Some((option, file(&option.id)?)));
+    extras.map(|(option, file)| Extra { option: option.clone(), path: follow(folder, &file.path) }).collect()
+}
+
+/// Where a file went, if exactly one other file has the same name but for its version.
+fn follow(folder: &Path, path: &str) -> String {
+    let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+    if folder.join(path).exists() {
+        return path.to_owned();
+    }
+    let entries = std::fs::read_dir(folder.join(parent)).into_iter().flatten().flatten();
+    let names = entries.filter_map(|entry| entry.file_name().into_string().ok());
+    let mut same = names.filter(|other| nameless_version(other) == nameless_version(name));
+    match (same.next(), same.next()) {
+        (Some(new), None) if parent.is_empty() => new,
+        (Some(new), None) => format!("{parent}/{new}"),
+        _ => path.to_owned(),
+    }
+}
+
+/// `sodium-fabric-0.6.13+mc1.21.1.jar` becomes `sodium-fabric` and `jar`.
+fn nameless_version(name: &str) -> (String, String) {
+    let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
+    let mut parts = stem.split_inclusive(['-', '_', '+', ' ']);
+    let is_version = |part: &str| part.trim_start_matches(['v', 'V', '[', '(']).starts_with(|c: char| c.is_ascii_digit());
+    let mut kept: String = parts.next().unwrap_or_default().into();
+    kept.extend(parts.take_while(|part| !is_version(part) && !part.to_lowercase().starts_with("mc1")));
+    (kept.trim_end_matches(['-', '_', '+', ' ']).to_lowercase(), extension.to_lowercase())
+}
+
 fn size(path: &Path) -> std::io::Result<u64> {
     let metadata = path.symlink_metadata()?;
     if !metadata.is_dir() {
@@ -144,8 +230,8 @@ fn scan(draft: &Draft) -> Result<(Publish, BTreeMap<String, PathBuf>), Trouble> 
     for entry in draft.entries.iter().filter(|entry| entry.rule != Rule::LeaveOut) {
         walk(&draft.folder.join(&entry.name), entry.name.clone(), &mut found)?;
     }
-    if let Some(lost) = draft.options.iter().find(|option| !found.contains_key(&option.id)) {
-        return Err(Trouble::Local(t!("extra_missing", name = lost.name).into()));
+    if let Some(lost) = draft.extras.iter().find(|extra| !found.contains_key(&extra.path)) {
+        return Err(Trouble::Local(t!("extra_missing", name = lost.option.name).into()));
     }
     let (mut files, mut fingerprints) = (Vec::new(), BTreeMap::new());
     for (path, source) in &found {
@@ -157,7 +243,7 @@ fn scan(draft: &Draft) -> Result<(Publish, BTreeMap<String, PathBuf>), Trouble> 
             size: source.metadata().map_err(unreadable)?.len(),
             sha256,
             url: String::new(),
-            option: draft.options.iter().find(|option| option.id == *path).map(|option| option.id.clone()),
+            option: draft.extras.iter().find(|extra| extra.path == *path).map(|extra| extra.option.id.clone()),
         });
     }
     let may_share = files.iter().filter(|file| draft.may_share.contains(&file.path)).map(|file| file.sha256.clone()).collect();
@@ -174,7 +260,7 @@ fn scan(draft: &Draft) -> Result<(Publish, BTreeMap<String, PathBuf>), Trouble> 
         locks: locks.collect(),
         files,
         player_owned: vec![],
-        options: draft.options.clone(),
+        options: draft.extras.iter().map(|extra| extra.option.clone()).collect(),
     };
     pack.validate().map_err(|error| {
         Trouble::Local(match error {
@@ -207,7 +293,7 @@ fn walk(source: &Path, path: String, found: &mut BTreeMap<String, PathBuf>) -> R
 }
 
 fn unreadable(path: &str, error: &std::io::Error) -> Trouble {
-    eprintln!("{path}: {error}");
+    tracing::warn!("{path}: {error}");
     Trouble::Local(t!("unreadable", path = path).into())
 }
 
@@ -224,7 +310,7 @@ impl Server {
         let request = self.http.post(format!("{MOJANG_SESSIONS}/session/minecraft/join")).json(&join);
         let status = request.timeout(Duration::from_secs(20)).send().await?.status();
         if !status.is_success() {
-            eprintln!("joining for the login: Mojang answered {status}");
+            tracing::warn!("joining for the login: Mojang answered {status}");
             return Err(if status.is_server_error() { Trouble::ServerDown } else { Trouble::Unconfirmed });
         }
         let login = Login { server_id, username: profile.username.clone() };
@@ -287,6 +373,11 @@ impl Server {
         let owned = draft.clone();
         let scanned = tokio::task::spawn_blocking(move || scan(&owned)).await;
         let (publish, sources) = scanned.map_err(|_| Trouble::Local(t!("publish_failed").into()))??;
+        let Pack { minecraft, loader, loader_version, .. } = &publish.pack;
+        if let Err(error) = version(minecraft, *loader, loader_version).get_metadata().await {
+            tracing::warn!("looking for {minecraft} {loader:?} {loader_version}: {error}");
+            return Err(Trouble::Local(t!("no_such_version", minecraft = minecraft, loader = format!("{loader:?}"), version = loader_version).into()));
+        }
         let path = format!("events/{}/publish", draft.code);
         let missing = match self.call(Method::POST, &path, token, &publish).await? {
             Published::Done { .. } => return Ok(Outcome::Published),
@@ -355,7 +446,7 @@ impl Server {
         let status = request.body(Body::wrap_stream(content)).send().await?.status();
         if !status.is_success() {
             // Most likely the file changed since it was read.
-            eprintln!("sending {name}: the storage answered {status}");
+            tracing::warn!("sending {name}: the storage answered {status}");
             return Err(Trouble::Local(t!("not_sent", path = name).into()));
         }
         match self.call(Method::POST, &path, token, &UploadRequest { size }).await? {
@@ -372,7 +463,7 @@ impl Server {
         let content = reply.bytes().await?;
         if !status.is_success() {
             let problem = serde_json::from_slice::<Problem>(&content).map(|problem| problem.error).unwrap_or_default();
-            eprintln!("{path}: the server answered {status} {problem}");
+            tracing::warn!("{path}: the server answered {status} {problem}");
             return Err(match status {
                 StatusCode::UNAUTHORIZED => Trouble::Session,
                 StatusCode::FORBIDDEN => Trouble::NotAllowed,
@@ -385,7 +476,7 @@ impl Server {
         }
         let content = if content.is_empty() { b"null" } else { &content[..] };
         serde_json::from_slice(content).map_err(|error| {
-            eprintln!("{path}: {error}");
+            tracing::warn!("{path}: {error}");
             Trouble::ServerDown
         })
     }
@@ -403,7 +494,7 @@ mod tests {
             loader: Loader::Fabric,
             loader_version: "0.16.14".into(),
             entries: entries(folder, None).unwrap(),
-            options: vec![],
+            extras: vec![],
             may_share: vec!["mods/a.jar".into()],
         }
     }
@@ -418,7 +509,7 @@ mod tests {
         }
         let mut draft = draft(temp.path());
         draft.entries.iter_mut().find(|entry| entry.name == "mods").unwrap().rule = Rule::Locked(LockMode::Refuse);
-        draft.options = vec![PackOption { id: "mods/a.jar".into(), name: "A".into(), default: true }];
+        draft.extras = vec![Extra { option: PackOption { id: "a".into(), name: "A".into(), default: true }, path: "mods/a.jar".into() }];
         let (publish, sources) = scan(&draft).unwrap();
         let paths: Vec<_> = publish.pack.files.iter().map(|file| (file.path.as_str(), file.size, file.option.is_some())).collect();
         assert_eq!(paths, [("config/deep/b.toml", 2, false), ("mods/a.jar", 1, true)]);
@@ -427,11 +518,50 @@ mod tests {
         // The next version starts from the same rules.
         assert_eq!(entries(temp.path(), Some(&publish.pack)).unwrap(), draft.entries);
 
-        draft.options[0].id = "mods/gone.jar".into();
+        assert_eq!(extras(temp.path(), &publish.pack), draft.extras);
+
+        draft.extras[0].path = "mods/gone.jar".into();
         assert!(matches!(scan(&draft), Err(Trouble::Local(_))));
-        draft.options.clear();
+        draft.extras.clear();
         draft.minecraft = "latest release".into();
         assert!(matches!(scan(&draft), Err(Trouble::Local(_))));
+    }
+
+    #[test]
+    fn an_extra_follows_its_file_to_a_new_version() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(temp.path().join("mods")).unwrap();
+        for name in ["sodium-fabric-0.7.0+mc1.21.1.jar", "sodium-extra-0.6.jar", "Xaeros_Minimap_24.7_Fabric.jar", "two-1.jar", "two-2.jar"] {
+            std::fs::write(temp.path().join("mods").join(name), "").unwrap();
+        }
+        for (old, new) in [
+            ("mods/sodium-fabric-0.6.13+mc1.21.1.jar", "mods/sodium-fabric-0.7.0+mc1.21.1.jar"),
+            ("mods/Xaeros_Minimap_24.6_Fabric.jar", "mods/Xaeros_Minimap_24.7_Fabric.jar"),
+            // Several candidates, or none: the organiser decides.
+            ("mods/two-0.jar", "mods/two-0.jar"),
+            ("mods/gone-1.jar", "mods/gone-1.jar"),
+        ] {
+            assert_eq!(follow(temp.path(), old), new);
+        }
+    }
+
+    #[test]
+    fn versions_come_from_the_launcher_that_made_the_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("minecraft");
+        std::fs::create_dir(&game).unwrap();
+        let found = |minecraft: &str, loader, loader_version: &str| {
+            Some(Versions { minecraft: minecraft.into(), loader, loader_version: loader_version.into() })
+        };
+        assert_eq!(versions(&game), None);
+        let curseforge = r#"{"gameVersion":"1.21.1","baseModLoader":{"name":"fabric-0.16.14-1.21.1"}}"#;
+        std::fs::write(game.join("minecraftinstance.json"), curseforge).unwrap();
+        assert_eq!(versions(&game), found("1.21.1", Loader::Fabric, "0.16.14"));
+        let prism = r#"{"components":[{"uid":"org.lwjgl3","version":"3.3"},{"uid":"net.minecraft","version":"1.21.1"},{"uid":"net.neoforged","version":"21.1.90"}]}"#;
+        std::fs::write(temp.path().join("mmc-pack.json"), prism).unwrap();
+        assert_eq!(versions(&game), found("1.21.1", Loader::NeoForge, "21.1.90"));
+        assert_eq!(game_folder(temp.path().into()), game);
+        assert_eq!(game_folder(game.clone()), game);
     }
 
     #[cfg(unix)]

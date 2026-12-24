@@ -166,6 +166,15 @@ impl Home {
                 ui::row(index, option.name.clone(), "", switch)
             })
             .collect();
+        let code = event.code.clone();
+        let commands = self.commands.clone();
+        let amounts = [None, Some(2), Some(4), Some(6), Some(8), Some(12), Some(16)];
+        let amounts = amounts.map(|amount| (amount, amount.map_or(t!("automatic").into(), |amount: u32| t!("gigabytes", size = amount).into())));
+        let memory = ui::tabs("memory", amounts, event.memory_mb.map(|memory| memory / 1024), window, cx, move |amount, _, _| {
+            let _ = commands.send(Command::SetMemory { code: code.clone(), memory_mb: amount.map(|amount| amount * 1024) });
+        });
+        let recommended = event.info.memory_mb.map(|memory| t!("recommended", size = memory / 1024).into_owned()).unwrap_or_default();
+        let memory = ui::row(0, t!("game_memory").into_owned(), recommended, memory.aria_label(t!("game_memory")));
         let address = (!event.info.address.is_empty()).then(|| {
             let address = event.info.address.clone();
             let copy = ui::button("copy", t!("copy"), Look::Secondary, window, cx)
@@ -187,6 +196,7 @@ impl Home {
                 page.child(div().mt(px(LG_PX)).max_w(rems(40.)).child(event.info.description.clone()))
             })
             .children(address.map(|address| address.mt(px(LG_PX))))
+            .child(memory)
             .when(!options.is_empty(), |page| {
                 page.child(ui::heading(t!("extras"), 20.).mt(px(XL_PX)).mb(px(SM_PX))).children(options)
             })
@@ -351,6 +361,7 @@ mod tests {
             organiser: "nooxee".into(),
             status,
             installed: true,
+            memory_mb: Some(6144),
             options: [("Shaders", true), ("Minimap", false)]
                 .map(|(name, on)| (PackOption { id: name.into(), name: name.into(), default: on }, on))
                 .into(),

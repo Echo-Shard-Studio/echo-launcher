@@ -82,6 +82,14 @@ not_organiser: { en: "This account cannot organise events. Ask Echo Shard for ac
 not_found: { en: "The server no longer has this. Go back, then try again.", fr: "Le serveur ne l’a plus. Revenez en arrière, puis réessayez." }
 event_full: { en: "This event has no space left. Remove some files.", fr: "Cet événement n’a plus de place. Retirez des fichiers." }
 service_down: { en: "Modrinth, CurseForge or the storage is not answering. Try again later.", fr: "Modrinth, CurseForge ou le stockage ne répond pas. Réessayez plus tard." }
+discard: { en: "Discard", fr: "Abandonner" }
+discard_title: { en: "Discard your changes?", fr: "Abandonner vos changements ?" }
+discard_loss: { en: "What you changed here is not saved.", fr: "Ce que vous avez changé ici n’est pas enregistré." }
+no_such_version: { en: "Minecraft %{minecraft} with %{loader} %{version} was not found. Check the versions and your connection.", fr: "Minecraft %{minecraft} avec %{loader} %{version} est introuvable. Vérifiez les versions et votre connexion." }
+game_memory: { en: "Memory", fr: "Mémoire" }
+recommended: { en: "%{size} GB recommended", fr: "%{size} Go recommandés" }
+automatic: { en: "Automatic", fr: "Automatique" }
+gigabytes: { en: "%{size} GB", fr: "%{size} Go" }
 back: { en: "Back", fr: "Retour" }
 copy: { en: "Copy", fr: "Copier" }
 server_address: { en: "Server address", fr: "Adresse du serveur" }

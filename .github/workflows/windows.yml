@@ -1,0 +1,35 @@
+# Release builds need Microsoft's shader compiler, which only runs on Windows.
+# A tag such as v0.2.0 leaves a draft release: launchers update once it is published.
+name: Windows
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  installer:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read the version
+        run: |
+          version=$(grep -m1 '^version' launcher/Cargo.toml | cut -d'"' -f2)
+          if [[ $GITHUB_REF == refs/tags/* && $GITHUB_REF_NAME != "v$version" ]]; then
+            echo "The tag is $GITHUB_REF_NAME but launcher/Cargo.toml says $version"; exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - run: cargo test --locked --release -p echo-launcher -p echo-shared
+      - run: cargo build --locked --release -p echo-launcher
+      - run: '"/c/Program Files (x86)/NSIS/makensis" -DVERSION=$VERSION "-DPROGRAM=$(cygpath -wa target/release/echo-launcher.exe)" launcher/installer.nsi'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EchoLauncher-Setup
+          path: launcher/EchoLauncher-Setup.exe
+      - if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" launcher/EchoLauncher-Setup.exe --draft --generate-notes

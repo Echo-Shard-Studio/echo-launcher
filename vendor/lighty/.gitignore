@@ -11,6 +11,7 @@
 
 # Allow root files
 !LICENSE
+!FORK.md
 !README.md
 !CONTRIBUTING.md
 !Cargo.toml

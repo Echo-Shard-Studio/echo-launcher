@@ -1790,6 +1790,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "echo-shared",
+ "embed-resource",
  "futures-util",
  "gpui-kit",
  "jiff 1.1.1",
@@ -1802,6 +1803,7 @@ dependencies = [
  "sys-locale",
  "tempfile",
  "tokio",
+ "tracing",
  "tracing-subscriber",
 ]
 

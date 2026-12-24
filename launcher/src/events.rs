@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, ensure};
 use echo_shared::api::{Event, normalize_code};
-use echo_shared::{Pack, PackFile, is_hash, sha256_file};
+use echo_shared::{Loader, Pack, PackFile, is_hash, sha256_file};
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt as _;
@@ -25,6 +25,9 @@ pub struct Joined {
     /// The extras the player switched on or off, by id. The pack decides for the others.
     #[serde(default)]
     pub choices: BTreeMap<String, bool>,
+    /// Memory for the game, if the player wants another amount than the organiser.
+    #[serde(default)]
+    pub memory_mb: Option<u32>,
 }
 
 /// What the player can do with an event. Sizes are what is left to download.
@@ -36,6 +39,36 @@ pub enum Status {
     Install(u64),
     Update(u64),
     Ready,
+}
+
+/// A validated pack gives versions that are safe in a folder name.
+pub fn minecraft_name(minecraft: &str, loader: Loader, loader_version: &str) -> String {
+    match loader {
+        Loader::Vanilla => minecraft.to_lowercase(),
+        loader => format!("{minecraft}-{loader:?}-{loader_version}").to_lowercase(),
+    }
+}
+
+fn copy_name(pack: &Pack) -> String {
+    minecraft_name(&pack.minecraft, pack.loader, &pack.loader_version)
+}
+
+/// The game arguments that join `address` as soon as the game is ready.
+pub fn join_argument(minecraft: &str, address: &str) -> Vec<(&'static str, String)> {
+    let safe = |c: char| c.is_alphanumeric() || ".-_:[]".contains(c);
+    if address.is_empty() || address.starts_with('-') || !address.chars().all(safe) {
+        return vec![];
+    }
+    let mut numbers = minecraft.split(['.', '-']).map(|part| part.parse::<u32>().ok());
+    // From 1.20 on, then 26.1 and snapshots such as 24w14a.
+    let recent = numbers.next().flatten() != Some(1) || numbers.next().flatten() >= Some(20);
+    if recent {
+        return vec![("quickPlayMultiplayer", address.into())];
+    }
+    match address.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') => vec![("server", host.into()), ("port", port.into())],
+        _ => vec![("server", address.into())],
+    }
 }
 
 impl Joined {
@@ -78,7 +111,7 @@ impl Library {
         let dir = dir.into();
         let joined = match std::fs::read(dir.join("events.json")) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-                eprintln!("events.json is damaged, the codes must be entered again: {error}");
+                tracing::warn!("events.json is damaged, the codes must be entered again: {error}");
                 Vec::new()
             }),
             Err(_) => Vec::new(),
@@ -102,6 +135,26 @@ impl Library {
         Some(self.dir.join("banners").join(sha256))
     }
 
+    /// Where Minecraft itself is installed. Events with the same versions share it.
+    pub fn minecraft(&self, pack: &Pack) -> PathBuf {
+        self.dir.join("minecraft").join(copy_name(pack))
+    }
+
+    /// Deletes the copies of Minecraft that no joined event uses.
+    pub fn tidy(&self) {
+        let used: BTreeSet<String> = self.joined.iter().filter_map(|joined| joined.event.pack.as_ref()).map(copy_name).collect();
+        let Ok(copies) = std::fs::read_dir(self.dir.join("minecraft")) else { return };
+        for copy in copies.flatten().filter(|copy| !used.contains(&*copy.file_name().to_string_lossy())) {
+            if let Err(error) = std::fs::remove_dir_all(copy.path()) {
+                tracing::warn!("{}: {error}", copy.path().display());
+            }
+        }
+    }
+
+    pub fn set_memory(&mut self, code: &str, memory_mb: Option<u32>) {
+        self.joined.iter_mut().filter(|known| known.event.code == code).for_each(|known| known.memory_mb = memory_mb);
+    }
+
     pub fn choose(&mut self, code: &str, option: String, on: bool) {
         if let Some(known) = self.joined.iter_mut().find(|known| known.event.code == code) {
             known.choices.insert(option, on);
@@ -119,6 +172,7 @@ impl Library {
             _ => {}
         }
         self.joined.retain(|known| known.event.code != code);
+        self.tidy();
         self.save()
     }
 
@@ -126,7 +180,7 @@ impl Library {
     pub fn remember(&mut self, event: Event) {
         match self.joined.iter_mut().find(|known| known.event.code == event.code) {
             Some(known) => (known.event, known.closed) = (event, false),
-            None => self.joined.insert(0, Joined { event, closed: false, choices: BTreeMap::new() }),
+            None => self.joined.insert(0, Joined { event, closed: false, choices: BTreeMap::new(), memory_mb: None }),
         }
     }
 
@@ -181,7 +235,7 @@ impl Server {
     pub async fn look_up(&self, code: &str) -> Result<Event, NoEvent> {
         let request = self.http.get(format!("{}/api/events/{code}", self.url)).timeout(Duration::from_secs(20));
         let reply = request.send().await.map_err(|error| {
-            eprintln!("looking up {code}: {error:#}");
+            tracing::warn!("looking up {code}: {error:#}");
             NoEvent::NoConnection
         })?;
         match reply.status() {
@@ -190,12 +244,12 @@ impl Server {
             StatusCode::GONE => return Err(NoEvent::Closed),
             StatusCode::TOO_MANY_REQUESTS => return Err(NoEvent::TooManyAttempts),
             status => {
-                eprintln!("looking up {code}: the server answered {status}");
+                tracing::warn!("looking up {code}: the server answered {status}");
                 return Err(NoEvent::ServerDown);
             }
         }
         let event: Event = reply.json().await.map_err(|error| {
-            eprintln!("looking up {code}: {error:#}");
+            tracing::warn!("looking up {code}: {error:#}");
             NoEvent::ServerDown
         })?;
         // It names a folder.
@@ -248,7 +302,7 @@ impl Server {
 mod tests {
     use super::*;
     use echo_shared::api::EventInfo;
-    use echo_shared::{FORMAT, Loader, PackOption};
+    use echo_shared::{FORMAT, PackOption};
 
     fn pack(files: &[(&str, u64, Option<&str>)]) -> Pack {
         Pack {
@@ -282,7 +336,7 @@ mod tests {
     fn the_status_tells_what_is_left_to_download() {
         let new = pack(&[("a", 10, None), ("a", 10, None), ("b", 5, None), ("c", 100, Some("off")), ("d", 1, Some("on"))]);
         let old = pack(&[("a", 10, None)]);
-        let mut joined = Joined { event: event("AAAA-AAAA", Some(new.clone())), closed: false, choices: BTreeMap::new() };
+        let mut joined = Joined { event: event("AAAA-AAAA", Some(new.clone())), closed: false, choices: BTreeMap::new(), memory_mb: None };
         assert_eq!(joined.status(None), Status::Install(16));
         assert_eq!(joined.status(Some(&old)), Status::Update(6));
         assert_eq!(joined.status(Some(&new)), Status::Ready);
@@ -290,7 +344,34 @@ mod tests {
         assert_eq!(joined.status(None), Status::Install(115));
         joined.closed = true;
         assert_eq!(joined.status(Some(&new)), Status::Closed);
-        assert_eq!(Joined { event: event("AAAA-AAAA", None), closed: false, choices: BTreeMap::new() }.status(None), Status::Soon);
+        assert_eq!(Joined { event: event("AAAA-AAAA", None), closed: false, choices: BTreeMap::new(), memory_mb: None }.status(None), Status::Soon);
+    }
+
+    #[test]
+    fn the_game_joins_the_server_the_way_its_version_knows() {
+        let recent = |address: &str| vec![("quickPlayMultiplayer", address.to_owned())];
+        for version in ["1.20", "1.21.1", "26.1", "24w14a"] {
+            assert_eq!(join_argument(version, "play.example.org:25570"), recent("play.example.org:25570"), "{version}");
+        }
+        assert_eq!(join_argument("1.8.9", "a.org:1"), [("server", "a.org".to_owned()), ("port", "1".to_owned())]);
+        assert_eq!(join_argument("1.19.4", "a.org"), [("server", "a.org".to_owned())]);
+        for address in ["", "--demo", "a b", "a;b"] {
+            assert!(join_argument("1.21", address).is_empty(), "{address}");
+        }
+    }
+
+    #[test]
+    fn unused_copies_of_minecraft_are_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut library = Library::open(dir.path());
+        let used = pack(&[]);
+        library.remember(event("AAAA-AAAA", Some(used.clone())));
+        let old = dir.path().join("minecraft/1.20-fabric-0.1");
+        for folder in [&library.minecraft(&used), &old] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        library.tidy();
+        assert!(library.minecraft(&used).exists() && !old.exists());
     }
 
     #[test]

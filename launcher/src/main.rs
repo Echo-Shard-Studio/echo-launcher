@@ -12,10 +12,12 @@ mod token;
 #[allow(dead_code)]
 mod tokens;
 mod ui;
+mod update;
 mod worker;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use lighty_launcher::prelude::AppState;
 use rust_i18n::t;
 use tokio::sync::mpsc::UnboundedSender;
 use home::Home;
@@ -121,18 +123,40 @@ impl Render for Launcher {
     }
 }
 
+/// Writes what happens to `launcher.log`, as Windows shows no terminal. The previous one stays beside it.
+fn start_log(folder: &std::path::Path) {
+    let log = || {
+        std::fs::create_dir_all(folder)?;
+        let path = folder.join("launcher.log");
+        let _ = std::fs::rename(&path, folder.join("launcher.old.log"));
+        std::fs::File::create(path)
+    };
+    let logger = tracing_subscriber::fmt().with_max_level(tracing_subscriber::filter::LevelFilter::INFO);
+    match log() {
+        Ok(file) if !cfg!(debug_assertions) => logger.with_ansi(false).with_writer(std::sync::Mutex::new(file)).init(),
+        _ => logger.init(),
+    }
+    std::panic::set_hook(Box::new(|panic| tracing::error!("{panic}")));
+    tracing::info!("Echo Launcher {}", env!("CARGO_PKG_VERSION"));
+}
+
 fn main() {
-    tracing_subscriber::fmt().with_max_level(tracing_subscriber::filter::LevelFilter::INFO).init();
-    if let Err(error) = lighty_launcher::prelude::AppState::init("EchoLauncher") {
+    if let Err(error) = AppState::init("EchoLauncher") {
         eprintln!("Echo Launcher cannot find your data folder: {error}");
         std::process::exit(1);
+    }
+    start_log(AppState::data_dir());
+    // ponytail: only Windows has an installer. Linux players update however they got the launcher.
+    let updates = AppState::data_dir().join("update");
+    if cfg!(windows) && update::install(&updates) {
+        return;
     }
     rust_i18n::set_locale(&sys_locale::get_locale().unwrap_or_default());
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
         gpui_kit::init(cx);
         ui::init(cx);
         if let Err(error) = cx.text_system().add_fonts(ui::fonts()) {
-            eprintln!("The fonts could not be loaded: {error}");
+            tracing::warn!("The fonts could not be loaded: {error}");
         }
         cx.on_text_scale_factor_change(|cx| cx.refresh_windows()).detach();
         let options = WindowOptions {

@@ -2,6 +2,7 @@
 //! Text and controls are sized in rems, which follow the system's text scaling.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::sync::{Arc, LazyLock};
 
 use gpui_kit::prelude::*;
@@ -63,10 +64,51 @@ pub fn screen(corner: impl IntoElement, content: impl IntoElement, window: &mut 
         )
 }
 
+thread_local! {
+    /// How far the open page is scrolled, by title, and the control last brought into view.
+    static PAGE: RefCell<(SharedString, ScrollHandle, Option<ElementId>)> = RefCell::default();
+}
+
+/// Scrolls the page when the keyboard moves to a control that is out of view.
+fn reveal(id: ElementId) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            PAGE.with_borrow_mut(|(_, scroll, revealed)| {
+                if revealed.as_ref() == Some(&id) {
+                    return;
+                }
+                *revealed = Some(id);
+                let (view, margin) = (scroll.bounds(), px(MD_PX));
+                let above = (view.top() + margin - bounds.top()).max(px(0.));
+                let below = (bounds.bottom() + margin - view.bottom()).max(px(0.));
+                // Controls outside the page, such as those of the header, never scroll it.
+                let inside = bounds.left() >= view.left() && bounds.top() - scroll.offset().y >= view.top();
+                if inside && above + below > px(0.) {
+                    let offset = scroll.offset();
+                    scroll.set_offset(point(offset.x, (offset.y + above - below).min(px(0.))));
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            });
+        },
+        |_, (), _, _| (),
+    )
+    .absolute()
+    .inset_0()
+}
+
 /// Content under a title, aligned to the left edge.
 pub fn page(title: impl Into<SharedString>) -> Stateful<Div> {
+    let title = title.into();
+    let scroll = PAGE.with_borrow_mut(|page| {
+        // Another page starts at its top.
+        if page.0 != title {
+            *page = (title.clone(), ScrollHandle::new(), None);
+        }
+        page.1.clone()
+    });
     div()
         .id("page")
+        .track_scroll(&scroll)
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
@@ -185,6 +227,7 @@ pub fn button(
     let (id, label) = (id.into(), label.into());
     let (focus, focused) = focus(&id, window, cx);
     let focused = focused && look != Look::Disabled;
+    let reveal_id = id.clone();
     let (color, hover, text, outline, lip) = match look {
         Look::Primary => (BONE, BONE_HOVER, DEEP, BONE, Some(BONE_LIP)),
         Look::Danger => (DANGER, DANGER_HOVER, DEEP, DANGER, Some(DANGER_LIP)),
@@ -218,7 +261,7 @@ pub fn button(
         .when(look != Look::Disabled, |button| button.track_focus(&focus).cursor_pointer())
         // The focus outline has the shape and colour of the button, one unit away.
         .when(focused, |button| {
-            button.child(cut(outline, None).inset(px(-2. * UNIT_PX))).child(cut(DEEP, None).inset(px(-UNIT_PX)))
+            button.child(reveal(reveal_id)).child(cut(outline, None).inset(px(-2. * UNIT_PX))).child(cut(DEEP, None).inset(px(-UNIT_PX)))
         })
         .when_some(lip, |button, lip| {
             // Pressing pushes the face down onto its lip.
@@ -231,6 +274,7 @@ pub fn button(
 pub fn link(id: impl Into<ElementId>, label: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let (id, label) = (id.into(), label.into());
     let (focus, focused) = focus(&id, window, cx);
+    let reveal_id = id.clone();
     div()
         .id(id)
         .role(Role::Link)
@@ -240,7 +284,7 @@ pub fn link(id: impl Into<ElementId>, label: impl Into<SharedString>, window: &m
         .cursor_pointer()
         .hover(|style| style.underline())
         // Rows clip what sticks out, so the outline is a line under the text.
-        .when(focused, |link| link.underline().text_decoration_color(rgb(RIM)).text_decoration_2())
+        .when(focused, |link| link.child(reveal(reveal_id)).underline().text_decoration_color(rgb(RIM)).text_decoration_2())
         .child(div().truncate().child(label))
 }
 
@@ -248,6 +292,7 @@ pub fn link(id: impl Into<ElementId>, label: impl Into<SharedString>, window: &m
 pub fn switch(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let id = id.into();
     let (focus, focused) = focus(&id, window, cx);
+    let reveal_id = id.clone();
     div()
         .id(id)
         .role(Role::Switch)
@@ -259,7 +304,7 @@ pub fn switch(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool
         .h(rems(1.5))
         .track_focus(&focus)
         .cursor_pointer()
-        .when(focused, |switch| switch.child(cut(GLINT, None).inset(px(-2. * UNIT_PX))).child(cut(DEEP, None).inset(px(-UNIT_PX))))
+        .when(focused, |switch| switch.child(reveal(reveal_id)).child(cut(GLINT, None).inset(px(-2. * UNIT_PX))).child(cut(DEEP, None).inset(px(-UNIT_PX))))
         .child(cut(RIM, None))
         .child(cut(if on { ECHO_DEEP } else { DEEP }, None).inset(px(UNIT_PX)))
         .child(
@@ -284,7 +329,7 @@ pub fn tabs<T: Copy + PartialEq + 'static>(
     let tabs = tabs.into_iter().enumerate().map(|(index, (tab, label))| {
         let id = ElementId::from((SharedString::from(id.to_owned()), index));
         let (focus, focused) = focus(&id, window, cx);
-        let (selected, choose) = (tab == current, choose.clone());
+        let (selected, choose, reveal_id) = (tab == current, choose.clone(), id.clone());
         div()
             .id(id)
             .role(Role::Tab)
@@ -297,7 +342,7 @@ pub fn tabs<T: Copy + PartialEq + 'static>(
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(if selected { TEXT } else { QUIET }))
             .hover(|style| style.text_color(rgb(TEXT)))
-            .when(focused, |tab| tab.child(cut(RIM, None).left(px(-4. * UNIT_PX)).right(px(-4. * UNIT_PX))).child(cut(DEEP, None).inset(px(UNIT_PX)).left(px(-3. * UNIT_PX)).right(px(-3. * UNIT_PX))))
+            .when(focused, |tab| tab.child(reveal(reveal_id)).child(cut(RIM, None).left(px(-4. * UNIT_PX)).right(px(-4. * UNIT_PX))).child(cut(DEEP, None).inset(px(UNIT_PX)).left(px(-3. * UNIT_PX)).right(px(-3. * UNIT_PX))))
             .when(selected, |tab| tab.child(div().absolute().left_0().right_0().bottom_0().h(px(UNIT_PX)).bg(rgb(BONE))))
             .child(div().relative().child(label))
             .on_click(move |_, window, cx| choose(tab, window, cx))
@@ -308,10 +353,12 @@ pub fn tabs<T: Copy + PartialEq + 'static>(
 
 /// A labelled box around a text input, which draws no box of its own.
 pub fn field(label: impl Into<SharedString>, input: impl IntoElement, focused: bool) -> Div {
-    div().child(div().font_weight(FontWeight::SEMIBOLD).mb(px(SM_PX)).child(label.into())).child(
+    let label = label.into();
+    let reveal_id = ElementId::from(label.clone());
+    div().child(div().font_weight(FontWeight::SEMIBOLD).mb(px(SM_PX)).child(label)).child(
         div()
             .relative()
-            .when(focused, |field| field.child(cut(GLINT, None).inset(px(-2. * UNIT_PX))).child(cut(DEEP, None).inset(px(-UNIT_PX))))
+            .when(focused, |field| field.child(reveal(reveal_id)).child(cut(GLINT, None).inset(px(-2. * UNIT_PX))).child(cut(DEEP, None).inset(px(-UNIT_PX))))
             .child(cut(RIM, None))
             .child(cut(DEEP, None).inset(px(UNIT_PX)))
             .child(div().relative().min_h(rems(CONTROL_PX / 16.)).flex().items_center().child(input)),
